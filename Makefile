@@ -22,6 +22,10 @@ BINARY = rsenv
 test:  ## Run all tests (single-threaded, required)
 	cd $(pkg_src) && cargo test --locked -- --test-threads=1
 
+.PHONY: test-release
+test-release:  ## Test the release targets (bats; fake gh/cargo, local origin)
+	bats scripts/test/release.bats
+
 .PHONY: test-verbose
 test-verbose:  ## Run tests with debug logging
 	cd $(pkg_src) && RUST_LOG=DEBUG cargo test -- --test-threads=1 --nocapture
@@ -119,53 +123,87 @@ check-github-token:
 	@test -n "$$GITHUB_TOKEN" || { echo "Error: GITHUB_TOKEN not set"; exit 1; }
 	@echo "GITHUB_TOKEN is set"
 
-.PHONY: bump-major
-bump-major: check-github-token  ## Bump major version, tag, push, create release
-	bump-my-version bump --commit --tag major
+# Versions are X.Y.Z or X.Y.Z-rc.N. One rule decides "RC or final": VERSION contains "-".
+# An RC's GitHub release is a pre-release; homebrew.yml skips pre-releases, so the tap stays on
+# the last final. The RC path is opt-in: without it a release is one bump-* call, as before.
+#
+#   make bump-patch|minor|major   7.1.1      -> 7.1.2        latest
+#   make rc-patch|minor|major     7.1.1      -> 7.1.2-rc.1   pre-release
+#   make bump-rc                  7.1.2-rc.1 -> 7.1.2-rc.2   pre-release
+#   make release                  7.1.2-rc.2 -> 7.1.2        latest
+#
+# Tests: scripts/test/release.bats (make test-release).
+IS_RC = $(findstring -,$(VERSION))
+
+# Guards run before bump-my-version, so a refusal changes nothing. $(1): hint on stderr.
+define require_final
+	@test -z "$(IS_RC)" || { echo "Error: $(VERSION) is a release candidate: $(1)" >&2; exit 1; }
+endef
+
+define require_rc
+	@test -n "$(IS_RC)" || { echo "Error: $(VERSION) is final: $(1)" >&2; exit 1; }
+endef
+
+# One bump commit and tag, push, GitHub release. $(1): bump-my-version arguments.
+define bump_and_release
+	bump-my-version bump --commit --tag $(1)
 	git push && git push --tags
 	@$(MAKE) create-release
+endef
+
+NOT_ON_RC = use 'make bump-rc' or 'make release'
+
+# Next final version for increment $(1), plus -rc.1.
+rc_version = $$(bump-my-version show --increment $(1) new_version)-rc.1
+
+.PHONY: bump-major
+bump-major: check-github-token  ## Bump major version (7.1.1 -> 8.0.0), tag, push, release as latest
+	$(call require_final,$(NOT_ON_RC))
+	$(call bump_and_release,major)
 
 .PHONY: bump-minor
-bump-minor: check-github-token  ## Bump minor version, tag, push, create release
-	bump-my-version bump --commit --tag minor
-	git push && git push --tags
-	@$(MAKE) create-release
+bump-minor: check-github-token  ## Bump minor version (7.1.1 -> 7.2.0), tag, push, release as latest
+	$(call require_final,$(NOT_ON_RC))
+	$(call bump_and_release,minor)
 
 .PHONY: bump-patch
-bump-patch: check-github-token  ## Bump patch version, tag, push, create release
-	bump-my-version bump --commit --tag patch
-	git push && git push --tags
-	@$(MAKE) create-release
+bump-patch: check-github-token  ## Bump patch version (7.1.1 -> 7.1.2), tag, push, release as latest
+	$(call require_final,$(NOT_ON_RC))
+	$(call bump_and_release,patch)
 
-.PHONY: bump-prenum
-bump-prenum: check-github-token  ## Bump pre-release number (alpha.1 → alpha.2)
-	bump-my-version bump --commit --tag prenum
-	git push && git push --tags
-	@$(MAKE) create-release
+.PHONY: rc-major
+rc-major: check-github-token  ## Start a major RC (7.1.1 -> 8.0.0-rc.1), pre-release
+	$(call require_final,$(NOT_ON_RC))
+	$(call bump_and_release,--new-version $(call rc_version,major))
 
-.PHONY: bump-pre
-bump-pre: check-github-token  ## Bump pre-release stage (alpha → beta → rc)
-	bump-my-version bump --commit --tag pre
-	git push && git push --tags
-	@$(MAKE) create-release
+.PHONY: rc-minor
+rc-minor: check-github-token  ## Start a minor RC (7.1.1 -> 7.2.0-rc.1), pre-release
+	$(call require_final,$(NOT_ON_RC))
+	$(call bump_and_release,--new-version $(call rc_version,minor))
+
+.PHONY: rc-patch
+rc-patch: check-github-token  ## Start a patch RC (7.1.1 -> 7.1.2-rc.1), pre-release
+	$(call require_final,$(NOT_ON_RC))
+	$(call bump_and_release,--new-version $(call rc_version,patch))
+
+.PHONY: bump-rc
+bump-rc: check-github-token  ## Next RC (7.1.2-rc.1 -> 7.1.2-rc.2), pre-release
+	$(call require_rc,use 'make rc-patch|minor|major' to start a release candidate)
+	$(call bump_and_release,rc)
 
 .PHONY: release
-release: check-github-token  ## Release current version (2.0.0-alpha.1 → 2.0.0)
-	@RELEASE_VERSION=$$(cat VERSION | sed 's/-.*//') && \
-	bump-my-version bump --commit --tag --new-version $$RELEASE_VERSION
-	git push && git push --tags
-	@$(MAKE) create-release
+release: check-github-token  ## Release the RC as final (7.1.2-rc.2 -> 7.1.2), latest
+	$(call require_rc,use 'make bump-patch|minor|major' for a release without RC)
+	$(call bump_and_release,--new-version $(firstword $(subst -, ,$(VERSION))))
 
 .PHONY: create-release
-create-release: check-github-token  ## Create GitHub release via gh CLI
+create-release: check-github-token  ## Create GitHub release: pre-release for an RC, else latest
 	@command -v gh >/dev/null || { echo "gh CLI not installed"; exit 1; }
-	@case "$(VERSION)" in \
-		*alpha*|*beta*|*rc*) gh release create "v$(VERSION)" --generate-notes --prerelease ;; \
-		*) gh release create "v$(VERSION)" --generate-notes --latest ;; \
-	esac
+	@gh release create "v$(VERSION)" --generate-notes $(if $(IS_RC),--prerelease,--latest)
 
 .PHONY: upload
-upload:  ## Publish to crates.io
+upload:  ## Publish to crates.io (final versions only)
+	$(call require_final,RCs are not published to crates.io)
 	@test -n "$$CARGO_REGISTRY_TOKEN" || { echo "Error: CARGO_REGISTRY_TOKEN not set"; exit 1; }
 	cd $(pkg_src) && cargo publish
 

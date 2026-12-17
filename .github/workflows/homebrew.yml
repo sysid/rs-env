@@ -14,23 +14,24 @@ jobs:
   homebrew:
     name: Bump Homebrew formula
     runs-on: ubuntu-latest
-    # Skip prereleases (alpha, beta, rc) - check both flag AND tag name pattern
-    if: >-
-      ${{
-        github.event_name == 'workflow_dispatch' ||
-        (!github.event.release.prerelease &&
-         !contains(github.event.release.tag_name, '-alpha') &&
-         !contains(github.event.release.tag_name, '-beta') &&
-         !contains(github.event.release.tag_name, '-rc'))
-      }}
+    # The tap gets final releases only. The pre-release flag is the single source: `make
+    # create-release` sets it for an RC (VERSION contains "-"), so no tag-name check here.
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
     steps:
       - name: Determine version
         id: version
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [[ -n "${{ inputs.version }}" ]]; then
-            echo "tag=v${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          if [[ -n "$INPUT_VERSION" ]]; then
+            TAG="v${INPUT_VERSION}"
+            # Same rule as the `if:` above, for a hand-picked version.
+            if [[ "$(gh release view "$TAG" --repo sysid/rs-env --json isPrerelease -q .isPrerelease)" != "false" ]]; then
+              echo "::error::${TAG} is a pre-release or has no GitHub release; the tap gets final releases only"
+              exit 1
+            fi
+            echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           elif [[ "${{ github.event_name }}" == "release" ]]; then
             echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           else
