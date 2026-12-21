@@ -1498,6 +1498,33 @@ impl SwapService {
         Ok(diffs)
     }
 
+    /// Where `swap log` looks: the vault directory and git pathspecs relative to `swap/`.
+    ///
+    /// Project paths map to vault names (`.claude` → `dot.claude`). A plain prefix mapping
+    /// gives `swap diff`'s pathspec semantics for free: git matches a pathspec at or below
+    /// it, so an entry, a path inside one, and an ancestor (`.`) all select correctly. No
+    /// paths means the whole `swap/` directory, which is the empty pathspec.
+    pub fn log_pathspecs(
+        &self,
+        project_dir: &Path,
+        files: &[PathBuf],
+    ) -> ApplicationResult<(PathBuf, Vec<PathBuf>)> {
+        let vault = self
+            .vault_service
+            .get(project_dir)?
+            .ok_or_else(|| ApplicationError::VaultNotInitialized(project_dir.to_path_buf()))?;
+
+        let mut specs = Vec::new();
+        for file in files {
+            let (_, relative) = Self::resolve_entry(project_dir, file, true)?;
+            specs.push(neutralize_path(&relative));
+        }
+        if specs.is_empty() {
+            specs.push(PathBuf::new());
+        }
+        Ok((vault.path, specs))
+    }
+
     /// Swap out all projects under a base directory.
     ///
     /// Finds all projects with vaults and swaps out all active swaps.

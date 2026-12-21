@@ -513,6 +513,27 @@ pub enum SwapCommands {
         silent: bool,
     },
 
+    /// Show the vault repo's history of the project's swap entries
+    ///
+    /// Lists the commits of the base-dir repo that changed this project's swap entries,
+    /// newest first, with a per-file summary (or patches with -p). Paths are relative to
+    /// the vault's swap/ directory and keep their vault names (dot.claude, not .claude).
+    /// History that rsenv 7 recorded under swap sentinels (<path>@@<host>@@rsenv_active)
+    /// is not shown.
+    #[command(verbatim_doc_comment)]
+    Log {
+        /// Paths to show: a swap entry, a path inside one, or an ancestor.
+        /// If empty, shows all of the project's swap entries.
+        #[arg(verbatim_doc_comment)]
+        files: Vec<PathBuf>,
+        /// Show patches instead of the per-file summary
+        #[arg(short, long)]
+        patch: bool,
+        /// Do not pipe the output through the pager
+        #[arg(long)]
+        no_pager: bool,
+    },
+
     /// Remove entries from the vault; the project returns to its swapped-out state
     ///
     /// Swapped out: the vault override, its backup and ciphertexts are deleted, the

@@ -2787,6 +2787,40 @@ fn handle_swap(
             })?;
             Ok(())
         }
+        SwapCommands::Log {
+            files,
+            patch,
+            no_pager,
+        } => {
+            use std::io::{IsTerminal, Write};
+
+            let log_service = rsenv::application::services::SwapLogService::new(
+                service.clone(),
+                Arc::new(RealCommandRunner),
+            );
+            let opts = rsenv::application::services::LogOptions {
+                patch,
+                color: std::io::stdout().is_terminal(),
+            };
+            let text = log_service.log(&project_dir, &files, &opts).map_err(|e| {
+                rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(e))
+            })?;
+            if text.is_empty() {
+                output::info(&"No commits touch these swap entries");
+                return Ok(());
+            }
+
+            let mut out = rsenv::cli::pager::Pager::new(!no_pager);
+            let written = out.write_all(text.as_bytes());
+            out.finish();
+            rsenv::cli::pager::ignore_broken_pipe(written).map_err(|e| {
+                rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::io(
+                    "write log output",
+                    e,
+                ))
+            })?;
+            Ok(())
+        }
         SwapCommands::Delete {
             files,
             yes,
