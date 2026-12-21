@@ -104,6 +104,10 @@ rsenv info                                      # what rsenv manages here
 
 `rsenv --help` and `rsenv <command> --help` are the complete reference.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
 BSD-3-Clause
