@@ -54,10 +54,12 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 fn git_init(dir: &Path) {
+    // `--template=` skips copying hook templates into `.git/hooks`: some sandboxes deny
+    // writes there, and nothing here depends on the sample hooks.
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["init", "-b", "main"])
+        .args(["init", "--template=", "-b", "main"])
         .output()
         .unwrap();
     assert!(out.status.success(), "git init failed in {}", dir.display());
@@ -471,7 +473,7 @@ fn given_push_flag_when_commit_then_remote_receives_the_commit() {
     let fx = setup(true);
     let remote = fx.vault_base.parent().unwrap().join("remote.git");
     let out = Command::new("git")
-        .args(["init", "--bare", "-b", "main"])
+        .args(["init", "--bare", "--template=", "-b", "main"])
         .arg(&remote)
         .output()
         .unwrap();
