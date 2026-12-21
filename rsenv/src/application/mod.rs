@@ -8,6 +8,7 @@ pub mod error;
 pub mod error_ext;
 pub mod hash;
 pub mod services;
+pub mod swap_lock;
 pub mod worktree;
 
 pub use envrc::{

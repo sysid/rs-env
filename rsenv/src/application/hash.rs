@@ -6,7 +6,10 @@
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+use walkdir::WalkDir;
+
 use crate::application::{ApplicationError, ApplicationResult};
+use crate::infrastructure::traits::FileSystem;
 
 /// Compute 8-character hex hash of content (first 32 bits of SHA-256).
 ///
@@ -166,6 +169,63 @@ pub fn encrypted_siblings(plaintext: &Path) -> Vec<PathBuf> {
         .collect();
     found.sort();
     found
+}
+
+/// Content identity of a file or directory tree: full SHA-256, hex.
+///
+/// Covers every entry's relative path, kind (file, directory, symlink), file bytes and
+/// symlink target, so it changes for any content change, rename, added empty directory or
+/// retargeted link, and for nothing else (not for mtimes or creation order). Symlinks are
+/// hashed by target and never followed: vault copies carry relative links that only
+/// resolve at the project location.
+///
+/// ponytail: re-reads every byte of the tree on each call, so cost is linear in content
+/// size. Fine for today's swap entries; if that ever hurts, cache per-file hashes keyed by
+/// (path, size, mtime).
+pub fn tree_hash(fs: &dyn FileSystem, root: &Path) -> ApplicationResult<String> {
+    let mut hasher = Sha256::new();
+    let walker = WalkDir::new(root)
+        .follow_links(false)
+        .follow_root_links(false)
+        .sort_by_file_name()
+        .into_iter();
+
+    for entry in walker {
+        let entry = entry.map_err(|e| ApplicationError::OperationFailed {
+            context: format!("walk {} for hashing", root.display()),
+            source: Box::new(std::io::Error::other(e.to_string())),
+        })?;
+        let path = entry.path();
+        let relative = path.strip_prefix(root).unwrap_or(path);
+
+        let (kind, payload): (&[u8], Vec<u8>) = if fs.is_symlink(path) {
+            let target = fs
+                .read_link(path)
+                .map_err(|e| ApplicationError::OperationFailed {
+                    context: format!("read symlink for hashing: {}", path.display()),
+                    source: Box::new(e),
+                })?;
+            (b"l", target.as_os_str().as_encoded_bytes().to_vec())
+        } else if fs.is_dir(path) {
+            (b"d", Vec::new())
+        } else {
+            let bytes = fs
+                .read_bytes(path)
+                .map_err(|e| ApplicationError::OperationFailed {
+                    context: format!("read file for hashing: {}", path.display()),
+                    source: Box::new(e),
+                })?;
+            (b"f", Sha256::digest(&bytes).to_vec())
+        };
+
+        // Length-prefixed fields: no path or payload can forge an entry boundary.
+        for field in [kind, relative.as_os_str().as_encoded_bytes(), &payload] {
+            hasher.update((field.len() as u64).to_le_bytes());
+            hasher.update(field);
+        }
+    }
+
+    Ok(hex::encode(hasher.finalize()))
 }
 
 #[cfg(test)]

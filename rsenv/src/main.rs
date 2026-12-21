@@ -2697,6 +2697,31 @@ fn handle_swap(
                 Ok(())
             }
         }
+        SwapCommands::Sync { files, force } => {
+            require_main_checkout(&project_dir, |m| {
+                let force = if force { "--force " } else { "" };
+                rerun_in(
+                    m,
+                    format!("swap sync {force}{}", join_paths(&files)).trim_end(),
+                )
+            })?;
+            let synced = service.sync(&project_dir, &files, force).map_err(|e| {
+                rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(e))
+            })?;
+            if synced.is_empty() {
+                output::info(&"No files swapped in - nothing to sync");
+                return Ok(());
+            }
+            output::info(&format!("Synced {} entries:", synced.len()));
+            for file in &synced {
+                output::detail(&format!(
+                    "{} -> {}",
+                    file.project_path.display(),
+                    file.vault_path.display()
+                ));
+            }
+            Ok(())
+        }
         SwapCommands::Diff {
             files,
             patch: _,
@@ -2759,8 +2784,17 @@ fn handle_swap(
                 }
             };
 
+            // Shown even without changes: the next sync of these entries will refuse.
+            for entry in diffs.iter().filter(|e| e.vault_changed) {
+                output::warning(&format!(
+                    "{}: vault copy changed since the last sync; `rsenv swap sync` will \
+                     refuse it (`--force` makes the project content win)",
+                    display(&entry.project_path)
+                ));
+            }
+
             if !has_changes {
-                output::info(&"No changes since swap-in");
+                output::info(&"No changes since the last swap-in or sync");
                 return Ok(());
             }
 

@@ -488,7 +488,24 @@ pub enum SwapCommands {
         vault_base: Option<PathBuf>,
     },
 
-    /// Show what changed in swapped-in files since they were swapped in
+    /// Copy swapped-in content back into the vault; entries stay swapped in
+    ///
+    /// The vault copy is what `vault commit` versions. Refuses an entry whose vault
+    /// copy changed since the last swap-in or sync (an edit or `git pull` in the
+    /// vault), since syncing would overwrite that change: compare with `swap diff`,
+    /// then `--force` to make the project content win.
+    #[command(verbatim_doc_comment)]
+    Sync {
+        /// Paths to sync: a swapped entry, a path inside one, or an ancestor.
+        /// If empty, syncs all entries this host has swapped in.
+        #[arg(verbatim_doc_comment)]
+        files: Vec<PathBuf>,
+        /// Overwrite vault copies that changed since the last sync
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// Show what changed in swapped-in files since the last swap-in or sync
     #[command(verbatim_doc_comment)]
     Diff {
         /// Paths to diff: a swapped entry, a path inside one, or an ancestor.

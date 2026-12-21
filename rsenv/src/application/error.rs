@@ -24,6 +24,14 @@ pub enum ApplicationError {
     GitFailed { command: String, stderr: String },
 
     #[error(
+        "{0}: the vault copy changed since the last sync (edited, pulled, or re-encrypted \
+         outside `rsenv vault commit`), so syncing would overwrite that change.\n\
+         Compare with `rsenv swap diff`; `rsenv swap sync --force` makes the project \
+         content win."
+    )]
+    SyncConflict(PathBuf),
+
+    #[error(
         "vault {0} is not inside a git repository, so it has no history.\n\
          Make the base dir a git repo and commit with `rsenv vault commit`."
     )]

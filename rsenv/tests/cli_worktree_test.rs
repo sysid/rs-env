@@ -178,6 +178,8 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, String> {
 #[case::swap_out_all(&["swap", "out"])]
 #[case::swap_out_path(&["swap", "out", "thoughts"])]
 #[case::swap_init(&["swap", "init", "local.txt"])]
+#[case::swap_sync_all(&["swap", "sync"])]
+#[case::swap_sync_path(&["swap", "sync", "--force", "thoughts"])]
 #[case::swap_delete(&["swap", "delete", "-y", "thoughts"])]
 #[case::guard_add(&["guard", "add", "local.txt"])]
 #[case::guard_restore(&["guard", "restore", "secret.txt"])]
