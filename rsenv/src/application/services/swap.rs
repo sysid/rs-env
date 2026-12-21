@@ -39,7 +39,7 @@ use walkdir::WalkDir;
 use crate::application::dotfile::{
     is_dotfile, neutralize_name, neutralize_path, restore_name, restore_path,
 };
-use crate::application::hash::{encrypted_siblings, tree_hash};
+use crate::application::hash::{encrypted_siblings, parse_encrypted_filename, tree_hash};
 use crate::application::parse_rsenv_metadata;
 use crate::application::services::VaultService;
 use crate::application::swap_lock::SwapLock;
@@ -1157,6 +1157,78 @@ impl SwapService {
         }
 
         self.write_lock(&sentinel.sentinel_path, &vault_file)
+    }
+
+    /// After `vault commit` encrypted into swapped-in vault copies: bring the ciphertext
+    /// changes back into the project copies and re-record the locks.
+    ///
+    /// Encryption writes new ciphertexts into a vault copy and removes stale ones. Left
+    /// there alone, the next sync would restore the project's stale ciphertext and the
+    /// next commit would re-encrypt it: a noise commit per run. Only entries whose vault
+    /// copy changed since the sync are touched, and only their `*.enc` files.
+    pub fn adopt_encrypted(&self, project_dir: &Path) -> ApplicationResult<()> {
+        let Some(vault) = self.vault_service.get(project_dir)? else {
+            return Ok(());
+        };
+        let swap_dir = vault.path.join("swap");
+        let hostname = Self::get_hostname()?;
+
+        for sentinel in self.find_sentinels(&swap_dir)? {
+            if sentinel.hostname != hostname {
+                continue;
+            }
+            let vault_copy = swap_dir.join(&sentinel.vault_relative);
+            let project_root = self.resolve_project_root(project_dir, &sentinel.vault_relative);
+            let lock = self.read_lock(&sentinel.sentinel_path)?;
+            if tree_hash(self.fs.as_ref(), &vault_copy)? == lock.vault_hash {
+                continue;
+            }
+            if self.fs.is_dir(&vault_copy) && self.fs.is_dir(&project_root) {
+                self.mirror_ciphertexts(&vault_copy, &project_root)?;
+            }
+            self.write_lock(&sentinel.sentinel_path, &vault_copy)?;
+        }
+        Ok(())
+    }
+
+    /// Make the `*.enc` files under `project_root` equal those under `vault_copy`.
+    fn mirror_ciphertexts(&self, vault_copy: &Path, project_root: &Path) -> ApplicationResult<()> {
+        let ciphertexts = |root: &Path| -> Vec<PathBuf> {
+            WalkDir::new(root)
+                .follow_links(false)
+                .into_iter()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_type().is_file())
+                .filter(|e| parse_encrypted_filename(e.path()).is_some())
+                .filter_map(|e| e.path().strip_prefix(root).ok().map(Path::to_path_buf))
+                .collect()
+        };
+
+        for rel in ciphertexts(vault_copy) {
+            let from = vault_copy.join(&rel);
+            let to = project_root.join(restore_path(&rel));
+            let same = self.fs.exists(&to)
+                && self.fs.read_bytes(&to).ok() == self.fs.read_bytes(&from).ok();
+            if !same {
+                debug!("adopt_encrypted: {} -> {}", from.display(), to.display());
+                self.fs
+                    .ensure_parent(&to)
+                    .with_path_context("create project parent for", &to)?;
+                self.fs
+                    .copy(&from, &to)
+                    .with_path_context("copy ciphertext into project", &from)?;
+            }
+        }
+        for rel in ciphertexts(project_root) {
+            if !self.fs.exists(&vault_copy.join(neutralize_path(&rel))) {
+                let stale = project_root.join(&rel);
+                debug!("adopt_encrypted: removing stale {}", stale.display());
+                self.fs
+                    .remove_file(&stale)
+                    .with_path_context("remove stale ciphertext", &stale)?;
+            }
+        }
+        Ok(())
     }
 
     /// Initialize files in vault (move from project to vault).

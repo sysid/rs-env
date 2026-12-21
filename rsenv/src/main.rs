@@ -1560,8 +1560,8 @@ fn handle_vault(
             let project_dir = project_dir_opt.unwrap_or_else(|| std::env::current_dir().unwrap());
             require_main_checkout(&project_dir, |m| rerun_in(m, "vault commit"))?;
 
-            // No borrower check: commit never swaps out, it requires a prior `swap out`,
-            // and that is where borrowers are refused.
+            // No borrower check: commit syncs but never swaps out, so worktree links into
+            // swapped-in entries stay valid.
             let fs = Arc::new(RealFileSystem);
             let settings = Arc::new(settings.clone());
             let vault_service = Arc::new(VaultService::new(fs.clone(), settings.clone()));

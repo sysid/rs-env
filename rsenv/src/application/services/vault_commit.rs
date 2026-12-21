@@ -1,7 +1,8 @@
 //! Vault commit service — `rsenv vault commit`.
 //!
-//! Makes ONE commit scoped to this project's vault directory. It does NOT swap anything:
-//! it requires the project to be swapped out already and refuses otherwise.
+//! Makes ONE commit scoped to this project's vault directory. Entries this host has
+//! swapped in are synced first (`swap sync`), so the commit records the live content;
+//! they stay swapped in.
 //!
 //! # Why this exists
 //!
@@ -126,7 +127,9 @@ impl VaultCommitService {
 
     /// Commit this project's vault data.
     ///
-    /// Requires the project to be swapped out already — see `require_swapped_out`.
+    /// Order: sync swapped-in entries -> encrypt -> bring ciphertext changes back into the
+    /// project copies (re-recording their locks) -> stage -> commit. A failing sync aborts
+    /// before anything is encrypted or committed.
     #[instrument(skip(self))]
     pub fn commit(
         &self,
@@ -139,9 +142,8 @@ impl VaultCommitService {
             .ok_or_else(|| ApplicationError::VaultNotInitialized(project_dir.to_path_buf()))?;
         let vault_path = vault.path.clone();
 
-        // Swapping out is the user's call, not this command's. All it does is refuse to
-        // record a vault that does not yet hold the live bytes.
-        self.require_swapped_out(project_dir)?;
+        // The vault copies must hold the live bytes before anything is recorded.
+        self.swap.sync(project_dir, &[], false)?;
 
         let project_commit = self.probe_project(project_dir);
         debug!("commit: project state {:?}", project_commit);
@@ -154,6 +156,9 @@ impl VaultCommitService {
         } else {
             Vec::new()
         };
+        if !encrypted.is_empty() {
+            self.swap.adopt_encrypted(project_dir)?;
+        }
 
         self.git(&vault_path, &["add", "-A", "."])?;
 
@@ -210,35 +215,6 @@ impl VaultCommitService {
             pushed,
             project_commit,
         })
-    }
-
-    /// Refuse unless everything this host swapped in has been swapped out again.
-    ///
-    /// While a file is swapped in, the vault holds a frozen sentinel and the project holds
-    /// the live bytes, so committing the vault would record stale content. Swapping out is
-    /// left to the user precisely so that their `direnv`-aware wrapper stays in the loop.
-    ///
-    /// Scoped to this host: a foreign-host sentinel is another machine's baseline, which
-    /// `swap_out` refuses to touch, so blocking on it would leave no way forward.
-    fn require_swapped_out(&self, project_dir: &Path) -> ApplicationResult<()> {
-        let still_in: Vec<String> = self
-            .swap
-            .swapped_in_here(project_dir)?
-            .into_iter()
-            .map(|f| {
-                f.project_path
-                    .strip_prefix(project_dir)
-                    .unwrap_or(&f.project_path)
-                    .display()
-                    .to_string()
-            })
-            .collect();
-
-        if still_in.is_empty() {
-            return Ok(());
-        }
-        debug!("commit: refusing, {} entries swapped in", still_in.len());
-        Err(ApplicationError::ProjectSwappedIn { paths: still_in })
     }
 
     // ============================================================

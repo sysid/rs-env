@@ -4927,3 +4927,37 @@ fn given_edited_swapped_in_entry_when_plan_delete_then_reported_modified() {
     // Assert
     assert!(plan[0].modified, "{plan:?}");
 }
+
+#[test]
+fn given_lock_of_another_host_when_swap_out_then_refuses_and_changes_nothing() {
+    // Arrange: the entry is in use on another machine; this host has a plain project file
+    let temp = TempDir::new().unwrap();
+    let (project_dir, vault_path, settings) = setup_project(&temp);
+    std::fs::create_dir_all(vault_path.join("swap")).unwrap();
+    std::fs::write(vault_path.join("swap/config.yml"), "override\n").unwrap();
+    std::fs::write(project_dir.join("config.yml"), "local\n").unwrap();
+    let foreign_lock = vault_path.join("swap/config.yml@@other-host@@rsenv_active");
+    std::fs::write(
+        &foreign_lock,
+        rsenv::application::swap_lock::SwapLock::new("a".repeat(64)).render(),
+    )
+    .unwrap();
+    let service = swap_service(settings);
+
+    // Act
+    let err = service
+        .swap_out(&project_dir, &[PathBuf::from("config.yml")])
+        .unwrap_err();
+
+    // Assert
+    assert!(err.to_string().contains("other-host"), "{err}");
+    assert!(foreign_lock.exists());
+    assert_eq!(
+        std::fs::read_to_string(vault_path.join("swap/config.yml")).unwrap(),
+        "override\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(project_dir.join("config.yml")).unwrap(),
+        "local\n"
+    );
+}

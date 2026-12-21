@@ -1046,25 +1046,31 @@ fn given_checkout_kind_when_info_check_then_exit_code_unchanged(
 // Review fixes
 // ============================================================
 
-/// `vault commit` never swaps out: it requires the project swapped out already, and
-/// `swap out` is where borrowers are checked. So commit names `swap out` as the
-/// remedy, not detach, and has no `--allow-borrowed` that could not change anything.
+/// `vault commit` never swaps out: it syncs swapped-in entries and leaves them in place,
+/// so links a worktree borrows stay valid. Hence no borrower check, and no
+/// `--allow-borrowed` that could not change anything.
 #[test]
-fn given_worktree_borrows_entry_when_vault_commit_in_main_then_asks_for_swap_out() {
+fn given_worktree_borrows_entry_when_vault_commit_in_main_then_commits_and_links_survive() {
     // Arrange
     let fx = fixture();
     fx.attach_by_hand();
-    let vault_before = snapshot(&fx.vault);
+    let base = fx.vault.parent().unwrap().parent().unwrap();
+    git(base, &["init", "-q", "--template=", "-b", "main"]);
+    git(base, &["config", "user.email", "test@example.com"]);
+    git(base, &["config", "user.name", "Test User"]);
+    git(base, &["config", "commit.gpgsign", "false"]);
+    // Plaintext guarded fixtures stay out of the commit, as the real vault gitignore does.
+    fs::write(base.join(".gitignore"), "guarded/\nenvs/\ndot.envrc\n").unwrap();
+    let wt_before = snapshot(&fx.wt);
 
     // Act
-    let out = fx.rsenv(&fx.main, &["vault", "commit", "--auto"]);
+    let out = fx.rsenv(&fx.main, &["vault", "commit", "--auto", "--no-encrypt"]);
 
     // Assert
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "{out:?}");
-    assert!(stderr.contains("rsenv swap out"), "{stderr}");
-    assert!(!stderr.contains("--allow-borrowed"), "{stderr}");
-    assert_eq!(snapshot(&fx.vault), vault_before);
+    assert!(out.status.success(), "{out:?}");
+    let log = git_out(base, &["log", "--oneline"]);
+    assert_eq!(log.lines().count(), 1, "{log}");
+    assert_eq!(snapshot(&fx.wt), wt_before, "borrowed links must survive");
 }
 
 #[test]
