@@ -21,23 +21,23 @@ thiserror = "2"
 # Serialization & Config
 serde = { version = "1", features = ["derive"] }
 config = "0.15"
-toml = "1.1"
+toml = "1.2"
 directories = "6"
 
 # Filesystem
-walkdir = "2"
+walkdir = "3"
 pathdiff = "0.2"
 shellexpand = "3"
 fs_extra = "1"
 
 # Interactive
-skim = "5.1"
+skim = "5.9"
 
 # Terminal output
 colored = "3"
 
 # Unified diff rendering (swap diff --patch)
-similar = "2"
+similar = "3"
 
 # Arena-based trees
 generational-arena = "0.2"
@@ -64,4 +64,4 @@ termtree = "1.0"
 tempfile = "3"
 
 [dev-dependencies]
-rstest = "0.26"
+rstest = "0.29"
