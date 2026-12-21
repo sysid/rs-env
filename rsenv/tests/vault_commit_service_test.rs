@@ -768,6 +768,7 @@ fn given_vault_copy_changed_behind_lock_when_commit_then_refuses_and_commits_not
 
 /// Stands in for `sops --encrypt`: writes ciphertext that differs on every call, as real
 /// sops does (random data key), so a needless re-encryption shows up as a git change.
+/// Fails for an input named `unencryptable.env`, like sops with no matching key rule.
 struct FakeSops {
     calls: std::sync::atomic::AtomicUsize,
 }
@@ -775,6 +776,12 @@ struct FakeSops {
 impl rsenv::infrastructure::traits::CommandRunner for FakeSops {
     fn run(&self, _cmd: &str, args: &[&str]) -> std::io::Result<std::process::Output> {
         use std::os::unix::process::ExitStatusExt;
+        if args
+            .last()
+            .is_some_and(|a| a.ends_with("unencryptable.env"))
+        {
+            return Err(std::io::Error::other("no matching creation rule"));
+        }
         let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let output = args[args.iter().position(|a| *a == "--output").unwrap() + 1];
         std::fs::write(output, format!("ciphertext #{n}\n"))?;
@@ -873,6 +880,32 @@ fn given_swapped_in_secret_edited_when_commit_then_project_copy_gets_the_new_cip
     assert_eq!(
         std::fs::read(project.join(&new[0])).unwrap(),
         std::fs::read(vault.join(&new[0])).unwrap()
+    );
+}
+
+#[test]
+fn given_one_secret_fails_to_encrypt_when_commit_then_later_sync_is_not_refused() {
+    // Arrange: secret.env re-encrypts into the vault copy, unencryptable.env fails.
+    // The ciphertext written before the failure must not look like an outside edit.
+    let fx = setup_swapped_in_secret();
+    let project = fx.project_dir.join("thoughts");
+    std::fs::write(project.join("secret.env"), "KEY=2\n").unwrap();
+    std::fs::write(project.join("unencryptable.env"), "KEY=3\n").unwrap();
+
+    // Act
+    let commit = fx.service.commit(&fx.project_dir, &auto());
+    let sync = fx.swap.sync(&fx.project_dir, &[], false);
+
+    // Assert
+    assert!(commit.is_err(), "the encrypt failure is reported");
+    assert!(
+        sync.is_ok(),
+        "rsenv's own ciphertext is no conflict: {sync:?}"
+    );
+    assert_eq!(
+        enc_files(&project),
+        enc_files(&fx.vault_path.join("swap/thoughts")),
+        "project copy got the new ciphertext"
     );
 }
 

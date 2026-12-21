@@ -166,7 +166,15 @@ impl VaultCommitService {
         // they were derived from rather than whatever `.enc` happened to exist.
         let encrypted = if self.settings.sops.encrypt_on_commit && !opts.no_encrypt {
             debug!("commit: encrypting {}", vault_path.display());
-            self.sops.encrypt_all(Some(&vault_path))?
+            // A failure can leave other files' new ciphertexts in swapped-in vault copies.
+            // Adopt them anyway, or the stale locks blame rsenv's own writes on the user.
+            self.sops.encrypt_all(Some(&vault_path)).inspect_err(|_| {
+                if let Err(e) = self.swap.adopt_encrypted(project_dir) {
+                    output::warning(&format!(
+                        "Could not bring new ciphertexts into swapped-in project copies: {e}"
+                    ));
+                }
+            })?
         } else {
             Vec::new()
         };

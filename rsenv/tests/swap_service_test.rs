@@ -2086,10 +2086,15 @@ fn given_sentinel_with_dotted_hostname_when_status_then_parses_correctly() {
     let swap_dir = vault_path.join("swap");
     std::fs::create_dir_all(&swap_dir).unwrap();
 
-    // Create sentinel as directory (simulating swapped-in directory)
+    // A swapped-in directory: its vault copy and the lock beside it
+    std::fs::create_dir_all(swap_dir.join("thoughts")).unwrap();
+    std::fs::write(swap_dir.join("thoughts/test.txt"), "content").unwrap();
     let sentinel = swap_dir.join(format!("thoughts@@{}@@rsenv_active", dotted_hostname));
-    std::fs::create_dir_all(&sentinel).unwrap();
-    std::fs::write(sentinel.join("test.txt"), "sentinel content").unwrap();
+    std::fs::write(
+        &sentinel,
+        rsenv::application::swap_lock::SwapLock::new("a".repeat(64)).render(),
+    )
+    .unwrap();
 
     let fs = Arc::new(RealFileSystem);
     let vault_service = Arc::new(VaultService::new(fs.clone(), settings.clone()));
@@ -2676,9 +2681,10 @@ fn given_vault_with_stale_source_dir_when_status_all_vaults_then_still_detects_s
         "original content\n",
     )
     .unwrap();
+    std::fs::write(swap_dir.join("config.yml"), "override content\n").unwrap();
     std::fs::write(
         swap_dir.join(format!("config.yml@@{}@@rsenv_active", hostname)),
-        "override content\n",
+        rsenv::application::swap_lock::SwapLock::new("a".repeat(64)).render(),
     )
     .unwrap();
 
@@ -3784,44 +3790,6 @@ fn given_new_literal_dot_file_alongside_restored_dotfile_when_diff_then_distingu
 // ============================================================
 
 #[test]
-fn given_ancestor_swapped_in_and_descendant_initialized_when_diff_then_still_reports_ancestor() {
-    // Arrange: `filter_to_leaves` in status() drops an entry that is an ancestor of another,
-    // so sourcing the diff input set from status() would lose the swapped-in directory.
-    let temp = TempDir::new().unwrap();
-    let (project_dir, vault_path, settings) = setup_project(&temp);
-
-    let swap_dir = vault_path.join("swap");
-    std::fs::create_dir_all(swap_dir.join("thoughts")).unwrap();
-    std::fs::write(swap_dir.join("thoughts/existing.md"), "hello\n").unwrap();
-
-    let fs = Arc::new(RealFileSystem);
-    let vault_service = Arc::new(VaultService::new(fs.clone(), settings.clone()));
-    let service = SwapService::new(fs, vault_service, settings);
-
-    service
-        .swap_in(&project_dir, &[project_dir.join("thoughts")])
-        .unwrap();
-
-    // A descendant gets its own vault override while the ancestor is swapped in
-    std::fs::write(project_dir.join("thoughts/notes.md"), "note\n").unwrap();
-    service
-        .swap_init(&project_dir, &[project_dir.join("thoughts/notes.md")])
-        .unwrap();
-
-    // Act
-    let diffs = service.diff(&project_dir, &[]).unwrap();
-
-    // Assert: the swapped-in `thoughts` entry must still be diffed
-    assert!(
-        diffs
-            .iter()
-            .any(|d| d.project_path == project_dir.join("thoughts")),
-        "swapped-in ancestor must still be reported, got {:?}",
-        diffs.iter().map(|d| &d.project_path).collect::<Vec<_>>()
-    );
-}
-
-#[test]
 fn given_sentinel_from_other_host_when_diff_then_skipped() {
     // Arrange: a sentinel written by a different machine describes that machine's
     // baseline - diffing it against our project is meaningless.
@@ -3830,9 +3798,10 @@ fn given_sentinel_from_other_host_when_diff_then_skipped() {
 
     let swap_dir = vault_path.join("swap");
     std::fs::create_dir_all(&swap_dir).unwrap();
+    std::fs::write(swap_dir.join("config.yml"), "override\n").unwrap();
     std::fs::write(
         swap_dir.join("config.yml@@otherhost@@rsenv_active"),
-        "override\n",
+        rsenv::application::swap_lock::SwapLock::new("a".repeat(64)).render(),
     )
     .unwrap();
     std::fs::write(project_dir.join("config.yml"), "override\n").unwrap();
@@ -3853,9 +3822,9 @@ fn given_sentinel_from_other_host_when_diff_then_skipped() {
 }
 
 #[test]
-fn given_file_named_like_sentinel_inside_swapped_dir_when_diff_then_not_treated_as_sentinel() {
-    // Arrange: a file INSIDE a swapped tree whose name looks like a sentinel must be
-    // compared as content, not enumerated as its own swap unit.
+fn given_file_named_like_lock_inside_swapped_out_dir_when_swap_in_then_refuses_naming_it() {
+    // Arrange: a swapped-out entry's content cannot be told apart from swap state, so a
+    // lock-named file that holds no lock is refused rather than guessed about.
     let temp = TempDir::new().unwrap();
     let (project_dir, vault_path, settings) = setup_project(&temp);
     let hostname = get_hostname();
@@ -3867,26 +3836,59 @@ fn given_file_named_like_sentinel_inside_swapped_dir_when_diff_then_not_treated_
         "decoy\n",
     )
     .unwrap();
-
-    let fs = Arc::new(RealFileSystem);
-    let vault_service = Arc::new(VaultService::new(fs.clone(), settings.clone()));
-    let service = SwapService::new(fs, vault_service, settings);
-
-    service
-        .swap_in(&project_dir, &[project_dir.join("appdir")])
-        .unwrap();
+    let service = swap_service(settings);
 
     // Act
-    let diffs = service.diff(&project_dir, &[]).unwrap();
+    let err = service
+        .swap_in(&project_dir, &[PathBuf::from("appdir")])
+        .unwrap_err();
 
-    // Assert: exactly one swap unit (appdir), and it is clean
-    assert_eq!(diffs.len(), 1, "got {:?}", diffs);
-    assert_eq!(diffs[0].project_path, project_dir.join("appdir"));
-    assert!(
-        diffs[0].changes.is_empty(),
-        "expected clean, got {:?}",
-        diffs[0].changes
+    // Assert
+    assert!(err.to_string().contains("x@@"), "{err}");
+    assert!(!project_dir.join("appdir").exists(), "nothing swapped in");
+}
+
+#[test]
+fn given_lock_with_merge_conflict_when_sync_then_refuses_naming_it() {
+    // Arrange: two hosts committed the lock; `git pull` left conflict markers in it.
+    // Skipping it would let `vault commit` run without syncing the project's edits.
+    let temp = TempDir::new().unwrap();
+    let (project_dir, vault_path, service) = setup_swapped_in_dir(&temp);
+    std::fs::write(project_dir.join("thoughts/a.md"), "unsynced edit\n").unwrap();
+    std::fs::write(
+        lock_path(&vault_path, "thoughts"),
+        "<<<<<<< HEAD\nversion = 1\n=======\nversion = 1\n>>>>>>> origin/main\n",
+    )
+    .unwrap();
+
+    // Act
+    let err = service.sync(&project_dir, &[], false).unwrap_err();
+
+    // Assert
+    assert!(err.to_string().contains("rsenv_active"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(vault_path.join("swap/thoughts/a.md")).unwrap(),
+        "a\n"
     );
+}
+
+#[test]
+fn given_entry_swapped_in_by_older_rsenv_when_sync_then_refuses_naming_it() {
+    // Arrange: rsenv 7 MOVED the override out of the vault and kept a content copy as
+    // the sentinel. Treating that as "not swapped in" would let `vault commit` record the
+    // override as deleted.
+    let temp = TempDir::new().unwrap();
+    let (project_dir, vault_path, settings) = setup_project(&temp);
+    std::fs::create_dir_all(vault_path.join("swap")).unwrap();
+    std::fs::write(lock_path(&vault_path, "config.yml"), "override\n").unwrap();
+    std::fs::write(project_dir.join("config.yml"), "override\n").unwrap();
+    let service = swap_service(settings);
+
+    // Act
+    let err = service.sync(&project_dir, &[], false).unwrap_err();
+
+    // Assert
+    assert!(err.to_string().contains("config.yml@@"), "{err}");
 }
 
 #[test]
@@ -4863,6 +4865,129 @@ fn given_project_copy_deleted_when_swap_out_then_vault_copy_is_kept() {
         vec!["a.md", "dot.hidden", "sub"]
     );
     assert!(!lock_path(&vault_path, "thoughts").exists());
+}
+
+#[test]
+fn given_undeletable_project_content_when_swap_out_then_vault_copy_stays_complete() {
+    // Arrange: `sub/` is readable (sync can copy it) but its entries cannot be unlinked,
+    // so deleting the project copy fails halfway. A half-deleted project copy must never
+    // be what the next sync mirrors into the vault.
+    use std::os::unix::fs::PermissionsExt;
+    let temp = TempDir::new().unwrap();
+    let (project_dir, vault_path, service) = setup_swapped_in_dir(&temp);
+    for i in 0..20 {
+        std::fs::write(project_dir.join(format!("thoughts/n{i}.md")), "n\n").unwrap();
+    }
+    let sub = project_dir.join("thoughts/sub");
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    // Act
+    let result = service.swap_out(&project_dir, &[PathBuf::from("thoughts")]);
+    let leftover_sub = project_dir.join("thoughts.rsenv_removing/sub");
+    for dir in [&sub, &leftover_sub] {
+        if dir.exists() {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    // Assert: swapped out, nothing lost, the undeletable rest set aside under a clear name
+    assert!(result.is_ok(), "{result:?}");
+    let vault_dir = vault_path.join("swap/thoughts");
+    assert_eq!(names_in(&vault_dir).len(), 23, "{:?}", names_in(&vault_dir));
+    assert_eq!(
+        std::fs::read_to_string(vault_dir.join("sub/b.md")).unwrap(),
+        "b\n"
+    );
+    assert!(!lock_path(&vault_path, "thoughts").exists());
+    assert!(
+        !project_dir.join("thoughts").exists(),
+        "project path is free"
+    );
+    assert!(
+        leftover_sub.join("b.md").exists(),
+        "undeletable rest kept aside"
+    );
+}
+
+#[test]
+fn given_vault_copy_missing_after_interrupted_sync_when_diff_then_flags_it_and_all_is_added() {
+    // Arrange: a crash between sync's two renames leaves only the `@@rsenv_sync_old` copy
+    let temp = TempDir::new().unwrap();
+    let (project_dir, vault_path, service) = setup_swapped_in_dir(&temp);
+    std::fs::rename(
+        vault_path.join("swap/thoughts"),
+        vault_path.join("swap/thoughts@@rsenv_sync_old"),
+    )
+    .unwrap();
+
+    // Act
+    let diffs = service.diff(&project_dir, &[]).unwrap();
+
+    // Assert: never refused; everything in the project would be written by a sync
+    assert_eq!(diffs.len(), 1);
+    assert!(diffs[0].vault_changed, "{diffs:?}");
+    let added: Vec<String> = diffs[0]
+        .changes
+        .iter()
+        .filter(|c| c.kind == SwapChangeKind::Added)
+        .map(|c| c.relative_path.display().to_string())
+        .collect();
+    assert_eq!(added, vec![".hidden", "a.md", "sub", "sub/b.md"]);
+    assert_eq!(diffs[0].changes.len(), 4, "{:?}", diffs[0].changes);
+}
+
+#[test]
+fn given_path_inside_swapped_in_entry_when_swap_init_then_refuses_and_changes_nothing() {
+    // Arrange: the vault copy of a swapped-in entry is locked; init must not write into it
+    let temp = TempDir::new().unwrap();
+    let (project_dir, vault_path, service) = setup_swapped_in_dir(&temp);
+    std::fs::write(project_dir.join("thoughts/new.md"), "new\n").unwrap();
+
+    // Act
+    let err = service
+        .swap_init(&project_dir, &[PathBuf::from("thoughts/new.md")])
+        .unwrap_err();
+
+    // Assert
+    assert!(err.to_string().contains("swapped in"), "{err}");
+    assert!(project_dir.join("thoughts/new.md").exists());
+    assert!(!vault_path.join("swap/thoughts/new.md").exists());
+}
+
+#[test]
+fn given_path_inside_swapped_in_entry_when_plan_delete_then_refuses_and_changes_nothing() {
+    // Arrange: `thoughts/a.md` is content of the locked vault copy, not an entry of its own
+    let temp = TempDir::new().unwrap();
+    let (project_dir, vault_path, service) = setup_swapped_in_dir(&temp);
+
+    // Act
+    let result = service.delete(&project_dir, &[PathBuf::from("thoughts/a.md")]);
+
+    // Assert
+    let err = result.unwrap_err();
+    assert!(err.to_string().contains("swapped in"), "{err}");
+    assert!(vault_path.join("swap/thoughts/a.md").exists());
+    assert!(project_dir.join("thoughts/a.md").exists());
+}
+
+#[test]
+fn given_literal_dot_name_in_project_when_swap_init_then_refuses_and_changes_nothing() {
+    // Arrange: `dot.config` is the vault form of `.config`, so every later swap command
+    // would resolve it to `.config` - a different project file.
+    let temp = TempDir::new().unwrap();
+    let (project_dir, vault_path, settings) = setup_project(&temp);
+    std::fs::write(project_dir.join("dot.config"), "literal\n").unwrap();
+    let service = swap_service(settings);
+
+    // Act
+    let err = service
+        .swap_init(&project_dir, &[PathBuf::from("dot.config")])
+        .unwrap_err();
+
+    // Assert
+    assert!(err.to_string().contains("dot.config"), "{err}");
+    assert!(project_dir.join("dot.config").exists());
+    assert!(!vault_path.join("swap/dot.config").exists());
 }
 
 #[test]

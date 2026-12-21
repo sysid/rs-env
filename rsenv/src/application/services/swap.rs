@@ -299,23 +299,32 @@ impl SwapService {
         Ok(())
     }
 
-    /// Read a lock; an unreadable or foreign-format file is an error, never "unlocked".
+    /// Read a lock; an unreadable or foreign-format entry is an error, never "unlocked".
     fn read_lock(&self, lock_path: &Path) -> ApplicationResult<SwapLock> {
-        let text = self
-            .fs
-            .read_to_string(lock_path)
-            .with_path_context("read swap lock", lock_path)?;
-        SwapLock::parse(&text).ok_or_else(|| ApplicationError::OperationFailed {
-            context: format!(
-                "{} is not a swap lock of this rsenv version (entries must be swapped out \
-                 with the rsenv that swapped them in)",
-                lock_path.display()
-            ),
-            source: Box::new(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "invalid swap lock",
-            )),
-        })
+        let text = if self.fs.is_dir(lock_path) {
+            // An older rsenv's directory sentinel: a content copy, not a lock.
+            None
+        } else {
+            Some(
+                self.fs
+                    .read_to_string(lock_path)
+                    .with_path_context("read swap lock", lock_path)?,
+            )
+        };
+        text.as_deref()
+            .and_then(SwapLock::parse)
+            .ok_or_else(|| ApplicationError::OperationFailed {
+                context: format!(
+                    "{} is not a swap lock of this rsenv version. Resolve a merge conflict in it, \
+                 or swap the entry out with the rsenv that swapped it in; a file of that name \
+                 inside a swap entry must be renamed",
+                    lock_path.display()
+                ),
+                source: Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "invalid swap lock",
+                )),
+            })
     }
 
     /// Refuse an entry that lies inside, or contains, an entry that is swapped in.
@@ -925,10 +934,7 @@ impl SwapService {
                             hostname: sentinel_host.clone(),
                         };
                         self.sync_entry(&swap_dir, &entry, &project_file, false)?;
-                        debug!("swap_out: removing project copy {}", project_file.display());
-                        self.fs
-                            .remove_any(&project_file)
-                            .with_path_context("remove project copy", &project_file)?;
+                        self.discard_project_copy(&project_file)?;
                     }
 
                     // 2. Restore original from backup in VAULT
@@ -980,6 +986,44 @@ impl SwapService {
             self.notify_direnv(&vault.path);
         }
         Ok(swapped)
+    }
+
+    /// Remove a project copy whose content the vault copy already holds.
+    ///
+    /// The copy is first renamed aside in one step, so the entry's project path is either
+    /// whole or gone. Deleting in place could fail halfway (an entry that cannot be
+    /// unlinked) and leave a partial tree that the lock, just re-recorded by the sync,
+    /// would accept as the truth: the next sync would mirror the missing files out of the
+    /// vault copy too. A rest that cannot be deleted stays under the aside name, with a
+    /// warning; nothing in it is lost, the vault copy is complete.
+    fn discard_project_copy(&self, project_file: &Path) -> ApplicationResult<()> {
+        let name = project_file
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let aside = project_file.with_file_name(format!("{name}{REMOVING}"));
+        if self.fs.exists_or_is_symlink(&aside) {
+            self.fs
+                .remove_any(&aside)
+                .with_path_context("remove leftover of an earlier swap-out", &aside)?;
+        }
+        debug!(
+            "swap_out: discarding project copy {} via {}",
+            project_file.display(),
+            aside.display()
+        );
+        self.fs
+            .rename(project_file, &aside)
+            .with_path_context("move project copy aside", project_file)?;
+        if let Err(e) = self.fs.remove_any(&aside) {
+            output::warning(&format!(
+                "Could not delete all of {}: {}.\n  \
+                 Its content is safe in the vault; delete it by hand.",
+                aside.display(),
+                e
+            ));
+        }
+        Ok(())
     }
 
     /// Push the project content of swapped-in entries into their vault copies.
@@ -1286,6 +1330,23 @@ impl SwapService {
             let (project_file, relative) = Self::resolve_entry(project_dir, file, false)?;
             let relative = relative.as_path();
 
+            // Every other swap command reads `dot.x` as the vault name of `.x`, so a literal
+            // `dot.x` would come back as a different project file.
+            if restore_path(relative) != relative {
+                return Err(ApplicationError::OperationFailed {
+                    context: format!(
+                        "{} cannot be managed: the vault stores `.foo` as `dot.foo`, so swap \
+                         commands would read it as {}. Rename it first",
+                        relative.display(),
+                        restore_path(relative).display()
+                    ),
+                    source: Box::new(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "reserved dot. name",
+                    )),
+                });
+            }
+
             // Neutralize path BEFORE creating vault file (e.g., .github → dot.github)
             let neutralized_relative = neutralize_path(relative);
             let vault_file = swap_dir.join(&neutralized_relative);
@@ -1312,6 +1373,8 @@ impl SwapService {
                 });
             }
 
+            // Inside a swapped-in entry the vault path is content of its locked vault copy.
+            self.refuse_nested(&swap_dir, &neutralized_relative)?;
             self.refuse_dotname_collisions(&project_file)?;
 
             // Create parent dirs in vault
@@ -1554,18 +1617,11 @@ impl SwapService {
                 let Some((base_name, hostname)) = parse_sentinel_name(&name) else {
                     continue;
                 };
-                // A lock-like name is a lock only if it holds one: content of a vault
-                // copy may carry such names too.
-                let is_lock = child.file_type().is_file()
-                    && self
-                        .fs
-                        .read_to_string(child.path())
-                        .ok()
-                        .and_then(|t| SwapLock::parse(&t))
-                        .is_some();
-                if !is_lock {
-                    continue;
-                }
+                // Every lock-named entry is a lock: one that does not parse (a merge
+                // conflict, an older rsenv's content-copy sentinel) is an error, never
+                // "not swapped in". A swapped-out entry's content carrying such a name is
+                // refused too: it cannot be told apart from swap state.
+                self.read_lock(child.path())?;
                 locked.insert(base_name.to_string());
                 let vault_relative = dir
                     .join(base_name)
@@ -1690,6 +1746,35 @@ impl SwapService {
         baseline_root: &Path,
         project_root: &Path,
     ) -> ApplicationResult<Vec<SwapChange>> {
+        // No baseline at all (a vault copy lost to an interrupted sync): everything in the
+        // project is what a sync would write.
+        if !self.fs.exists_or_is_symlink(baseline_root) {
+            let added = |relative_path: PathBuf| SwapChange {
+                baseline_path: baseline_root.join(neutralize_path(&relative_path)),
+                project_path: project_root.join(&relative_path),
+                relative_path,
+                kind: SwapChangeKind::Added,
+                is_binary: false,
+            };
+            if !self.fs.is_dir(project_root) || self.fs.is_symlink(project_root) {
+                return Ok(vec![added(PathBuf::new())]);
+            }
+            let mut changes: Vec<SwapChange> = WalkDir::new(project_root)
+                .min_depth(1)
+                .into_iter()
+                .filter_map(|e| e.ok())
+                .filter_map(|e| {
+                    e.path()
+                        .strip_prefix(project_root)
+                        .ok()
+                        .map(Path::to_path_buf)
+                })
+                .map(added)
+                .collect();
+            changes.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+            return Ok(changes);
+        }
+
         // A non-directory entry is a single unit; the root IS the comparison.
         if !self.fs.is_dir(baseline_root) || self.fs.is_symlink(baseline_root) {
             return Ok(match self.compare_pair(baseline_root, project_root)? {
@@ -1861,9 +1946,6 @@ impl SwapService {
             let lock = self.read_lock(&sentinel.sentinel_path)?;
             let vault_changed = !self.fs.exists_or_is_symlink(&vault_copy)
                 || tree_hash(self.fs.as_ref(), &vault_copy)? != lock.vault_hash;
-            if !self.fs.exists_or_is_symlink(&vault_copy) {
-                return Err(ApplicationError::SyncConflict(project_root));
-            }
             let mut changes = self.compare_entry(&vault_copy, &project_root)?;
 
             // Narrow to the requested paths. The entry itself stays in the result even when
@@ -2246,6 +2328,10 @@ impl SwapService {
             // Vault stores neutralized dotfiles (e.g. .github → dot.github),
             // matching swap in/out/init. Without this the override is never found.
             let vault_path = swap_dir.join(neutralize_path(&relative));
+
+            // A path inside (or around) a swapped-in entry would delete content of its
+            // locked vault copy (or the lock itself).
+            self.refuse_nested(&swap_dir, &neutralize_path(&relative))?;
             let has_override = self.fs.exists_or_is_symlink(&vault_path);
             let backup_path = Some(Self::get_backup_path(&swap_dir, &relative))
                 .filter(|p| self.fs.exists_or_is_symlink(p));
@@ -2396,6 +2482,9 @@ fn is_inside_special_dir(path: &Path) -> bool {
 const SYNC_NEW: &str = "@@rsenv_sync_new";
 /// Suffix the old vault copy is renamed to while a sync swaps in the new one.
 const SYNC_OLD: &str = "@@rsenv_sync_old";
+
+/// Suffix a swapped-in project copy is renamed to by `swap out` before it is deleted.
+const REMOVING: &str = ".rsenv_removing";
 
 /// Names rsenv owns inside `swap/`: locks, backups and in-flight sync copies.
 fn is_special_name(name: &str) -> bool {
