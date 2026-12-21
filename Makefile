@@ -3,9 +3,12 @@
 # Configuration
 PREFIX ?= /usr/local
 BINPREFIX ?= $(PREFIX)/bin
-VERSION = $(shell cat VERSION)
 SHELL = bash
 .ONESHELL:
+# With .ONESHELL (GNU make >= 3.82, e.g. on CI) a recipe is one bash script: without -e a
+# failed line does not stop it, e.g. a rejected push would still create the release.
+# make 3.81 (macOS) ignores both .ONESHELL and .SHELLFLAGS and stops after a failed line anyway.
+.SHELLFLAGS := -e -o pipefail -c
 
 VERSION       = $(shell cat VERSION)
 
@@ -19,8 +22,8 @@ BINARY = rsenv
 ################################################################################
 
 .PHONY: test
-test:  ## Run all tests (single-threaded, required)
-	cd $(pkg_src) && cargo test --locked -- --test-threads=1
+test:  ## Run all tests (single-threaded, required; reports every failing suite)
+	cd $(pkg_src) && cargo test --locked --no-fail-fast -- --test-threads=1
 
 .PHONY: test-release
 test-release:  ## Test the release targets (bats; fake gh/cargo, local origin)
