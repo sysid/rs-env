@@ -4,6 +4,8 @@
 //! and commits swap content into them directly (the swapped-out state). The commit subjects
 //! name what each commit touched, so the assertions read as the history they expect.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -353,7 +355,7 @@ fn cli_fixture() -> CliFixture {
     let project = root.join("proj");
     std::fs::create_dir_all(&base_dir).unwrap();
     std::fs::create_dir_all(&project).unwrap();
-    let config_dir = home.join("Library/Application Support/rsenv");
+    let config_dir = common::global_config_dir(&home);
     std::fs::create_dir_all(&config_dir).unwrap();
     std::fs::write(
         config_dir.join("rsenv.toml"),

@@ -4,6 +4,8 @@
 //! Every test runs rsenv with HOME pointing into a temp dir, so the global config
 //! (patterns, base_dir) is the one written here and the real ~/.rsenv is never touched.
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -26,7 +28,7 @@ fn env() -> Env {
     for dir in [&home, &base_dir, &store] {
         fs::create_dir_all(dir).unwrap();
     }
-    let config_dir = home.join("Library/Application Support/rsenv");
+    let config_dir = common::global_config_dir(&home);
     fs::create_dir_all(&config_dir).unwrap();
     fs::write(
         config_dir.join("rsenv.toml"),

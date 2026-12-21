@@ -6,6 +6,8 @@
 //! therefore run in main; run in a worktree they corrupt the vault or silently do
 //! nothing. See thoughts/designs/2026-11-15-worktree-support.md.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -66,8 +68,7 @@ impl Fixture {
     fn set_global_borrow(&self, paths: &[&str]) {
         let list: Vec<String> = paths.iter().map(|p| format!("\"{p}\"")).collect();
         fs::write(
-            self.home
-                .join("Library/Application Support/rsenv/rsenv.toml"),
+            common::global_config_dir(&self.home).join("rsenv.toml"),
             format!(
                 "base_dir = \"{}\"\n[worktree]\nborrow = [{}]\n",
                 self.base_dir.display(),
@@ -95,7 +96,7 @@ fn fixture() -> Fixture {
     let home = root.join("home");
     let base_dir = root.join("base");
     fs::create_dir_all(&base_dir).unwrap();
-    let config_dir = home.join("Library/Application Support/rsenv");
+    let config_dir = common::global_config_dir(&home);
     fs::create_dir_all(&config_dir).unwrap();
     fs::write(
         config_dir.join("rsenv.toml"),

@@ -1,6 +1,8 @@
 //! CLI wiring and output wording: the three rsenv-managed `.gitignore` files must
 //! never be reported as "global gitignore", which reads as git's core.excludesFile.
 
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -26,7 +28,7 @@ fn home() -> Home {
     let home = temp.path().join("home");
     let base_dir = temp.path().join("base");
     fs::create_dir_all(&base_dir).unwrap();
-    let config_dir = home.join("Library/Application Support/rsenv");
+    let config_dir = common::global_config_dir(&home);
     fs::create_dir_all(&config_dir).unwrap();
     fs::write(
         config_dir.join("rsenv.toml"),

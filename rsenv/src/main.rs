@@ -1918,8 +1918,8 @@ fn handle_sops(
                     output::detail(&format!(
                         "{} (hash: {} → {})",
                         stale_file.plaintext.display(),
-                        &stale_file.old_hash,
-                        &stale_file.new_hash
+                        stale_file.old_hash,
+                        stale_file.new_hash
                     ));
                 }
                 println!();
