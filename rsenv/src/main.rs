@@ -1554,14 +1554,18 @@ fn handle_vault(
         }
         VaultCommands::Commit {
             auto,
+            global,
             push,
             no_encrypt,
         } => {
             let project_dir = project_dir_opt.unwrap_or_else(|| std::env::current_dir().unwrap());
-            require_main_checkout(&project_dir, |m| rerun_in(m, "vault commit"))?;
+            // --global reaches each project through its vault's sourceDir, never the cwd.
+            if !global {
+                require_main_checkout(&project_dir, |m| rerun_in(m, "vault commit"))?;
+            }
 
-            // No borrower check: commit never swaps out, it requires a prior `swap out`,
-            // and that is where borrowers are refused.
+            // No borrower check: commit syncs but never swaps out, so worktree links into
+            // swapped-in entries stay valid.
             let fs = Arc::new(RealFileSystem);
             let settings = Arc::new(settings.clone());
             let vault_service = Arc::new(VaultService::new(fs.clone(), settings.clone()));
@@ -1583,6 +1587,41 @@ fn handle_vault(
                 push,
                 no_encrypt,
             };
+
+            if global {
+                let outcome = commit_service
+                    .commit_global(&settings.vaults_dir(), &opts)
+                    .map_err(|e| {
+                        rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(
+                            e,
+                        ))
+                    })?;
+                for (vault, result) in &outcome.committed {
+                    let sha = result.commit.as_deref().unwrap_or_default();
+                    output::success(&format!(
+                        "Committed {} to {} ({} files)",
+                        &sha[..7.min(sha.len())],
+                        vault,
+                        result.staged.len()
+                    ));
+                }
+                if outcome.committed.is_empty() && outcome.failures.is_empty() {
+                    output::info(&"All vaults up to date - nothing to commit");
+                }
+                if !outcome.failures.is_empty() {
+                    return Err(rsenv::cli::CliError::VaultsFailed(
+                        outcome
+                            .failures
+                            .iter()
+                            .map(|(vault, e)| (vault.clone(), e.to_string()))
+                            .collect(),
+                    ));
+                }
+                if outcome.pushed {
+                    output::success(&"Pushed vault repo");
+                }
+                return Ok(());
+            }
 
             let outcome = commit_service.commit(&project_dir, &opts).map_err(|e| {
                 rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(e))
@@ -2508,21 +2547,31 @@ fn handle_swap(
                     }
                 }
 
-                let results = service.swap_out_all_vaults(&vault_base_dir).map_err(|e| {
+                let outcome = service.swap_out_all_vaults(&vault_base_dir).map_err(|e| {
                     rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(e))
                 })?;
+                let results = &outcome.swapped_out;
 
-                if results.is_empty() {
+                if results.is_empty() && outcome.failures.is_empty() {
                     output::info(&"No active swaps across all vaults");
-                } else {
+                } else if !results.is_empty() {
                     output::info(&format!("Swapped out files in {} vaults:", results.len()));
-                    for status in &results {
+                    for status in results {
                         output::detail(&format!(
                             "{}: {} files",
                             status.vault_id,
                             status.active_swaps.len()
                         ));
                     }
+                }
+                if !outcome.failures.is_empty() {
+                    return Err(rsenv::cli::CliError::VaultsFailed(
+                        outcome
+                            .failures
+                            .iter()
+                            .map(|(vault, e)| (vault.clone(), e.to_string()))
+                            .collect(),
+                    ));
                 }
                 Ok(())
             } else if files.is_empty() {
@@ -2697,6 +2746,31 @@ fn handle_swap(
                 Ok(())
             }
         }
+        SwapCommands::Sync { files, force } => {
+            require_main_checkout(&project_dir, |m| {
+                let force = if force { "--force " } else { "" };
+                rerun_in(
+                    m,
+                    format!("swap sync {force}{}", join_paths(&files)).trim_end(),
+                )
+            })?;
+            let synced = service.sync(&project_dir, &files, force).map_err(|e| {
+                rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(e))
+            })?;
+            if synced.is_empty() {
+                output::info(&"No files swapped in - nothing to sync");
+                return Ok(());
+            }
+            output::info(&format!("Synced {} entries:", synced.len()));
+            for file in &synced {
+                output::detail(&format!(
+                    "{} -> {}",
+                    file.project_path.display(),
+                    file.vault_path.display()
+                ));
+            }
+            Ok(())
+        }
         SwapCommands::Diff {
             files,
             patch: _,
@@ -2759,8 +2833,17 @@ fn handle_swap(
                 }
             };
 
+            // Shown even without changes: the next sync of these entries will refuse.
+            for entry in diffs.iter().filter(|e| e.vault_changed) {
+                output::warning(&format!(
+                    "{}: vault copy changed since the last sync; `rsenv swap sync` will \
+                     refuse it (`--force` makes the project content win)",
+                    display(&entry.project_path)
+                ));
+            }
+
             if !has_changes {
-                output::info(&"No changes since swap-in");
+                output::info(&"No changes since the last swap-in or sync");
                 return Ok(());
             }
 
@@ -2782,6 +2865,40 @@ fn handle_swap(
             rsenv::cli::pager::ignore_broken_pipe(rendered).map_err(|e| {
                 rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::io(
                     "write diff output",
+                    e,
+                ))
+            })?;
+            Ok(())
+        }
+        SwapCommands::Log {
+            files,
+            patch,
+            no_pager,
+        } => {
+            use std::io::{IsTerminal, Write};
+
+            let log_service = rsenv::application::services::SwapLogService::new(
+                service.clone(),
+                Arc::new(RealCommandRunner),
+            );
+            let opts = rsenv::application::services::LogOptions {
+                patch,
+                color: std::io::stdout().is_terminal(),
+            };
+            let text = log_service.log(&project_dir, &files, &opts).map_err(|e| {
+                rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(e))
+            })?;
+            if text.is_empty() {
+                output::info(&"No commits touch these swap entries");
+                return Ok(());
+            }
+
+            let mut out = rsenv::cli::pager::Pager::new(!no_pager);
+            let written = out.write_all(text.as_bytes());
+            out.finish();
+            rsenv::cli::pager::ignore_broken_pipe(written).map_err(|e| {
+                rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::io(
+                    "write log output",
                     e,
                 ))
             })?;

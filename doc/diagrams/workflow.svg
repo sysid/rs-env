@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 440" width="880" height="440" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 388" width="880" height="388" role="img" aria-labelledby="t d">
   <title id="t">rsenv workflow</title>
-  <desc id="d">1 rsenv vault init, 2 rsenv env select, 3 rsenv guard add, 4 rsenv swap in, 5 rsenv sops encrypt, then work, 6 rsenv swap out, 7 rsenv sops encrypt.</desc>
+  <desc id="d">1 rsenv vault init, 2 rsenv env envrc, 3 rsenv guard add, 4 rsenv swap in, then work and swap sync, 5 rsenv vault commit -a encrypts and commits, 6 rsenv swap out.</desc>
   <style>
     :root {
       --bg: #ffffff; --ink: #1f2328; --muted: #59636e; --row: #f6f8fa;
@@ -48,36 +48,32 @@
     .pill-text { font-size: 13px; font-weight: 600; fill: var(--link); }
     .strike { text-decoration: line-through; }
   </style>
-  <rect class="bg" x="0" y="0" width="880" height="440" rx="12"/>
-  <path class="line" d="M64 40 V 404"/>
+  <rect class="bg" x="0" y="0" width="880" height="388" rx="12"/>
+  <path class="line" d="M64 40 V 352"/>
   <circle class="vault" cx="64" cy="40" r="16"/>
   <text class="strong ink-vault" x="64" y="45" text-anchor="middle">1</text>
   <text class="mono strong" x="100" y="45" text-anchor="start" style="font-size: 14px">rsenv vault init</text>
-  <text class="note" x="324" y="45" text-anchor="start">create vault, link via .envrc symlink</text>
+  <text class="note" x="384" y="45" text-anchor="start">create the vault; .envrc becomes a symlink into it</text>
   <circle class="proj" cx="64" cy="92" r="16"/>
   <text class="strong ink-proj" x="64" y="97" text-anchor="middle">2</text>
-  <text class="mono strong" x="100" y="97" text-anchor="start" style="font-size: 14px">rsenv env select</text>
-  <text class="note" x="324" y="97" text-anchor="start">pick environment, export variables</text>
+  <text class="mono strong" x="100" y="97" text-anchor="start" style="font-size: 14px">rsenv env envrc local.env</text>
+  <text class="note" x="384" y="97" text-anchor="start">write the merged env vars into .envrc</text>
   <circle class="bad" cx="64" cy="144" r="16"/>
   <text class="strong ink-bad" x="64" y="149" text-anchor="middle">3</text>
-  <text class="mono strong" x="100" y="149" text-anchor="start" style="font-size: 14px">rsenv guard add .env</text>
-  <text class="note" x="324" y="149" text-anchor="start">move secrets to vault (permanent)</text>
+  <text class="mono strong" x="100" y="149" text-anchor="start" style="font-size: 14px">rsenv guard add secrets.yaml</text>
+  <text class="note" x="384" y="149" text-anchor="start">move a secret into the vault for good</text>
   <circle class="ok" cx="64" cy="196" r="16"/>
   <text class="strong ink-ok" x="64" y="201" text-anchor="middle">4</text>
-  <text class="mono strong" x="100" y="201" text-anchor="start" style="font-size: 14px">rsenv swap in</text>
-  <text class="note" x="324" y="201" text-anchor="start">swap in dev overrides (temporary)</text>
-  <circle class="warn" cx="64" cy="248" r="16"/>
-  <text class="strong ink-warn" x="64" y="253" text-anchor="middle">5</text>
-  <text class="mono strong" x="100" y="253" text-anchor="start" style="font-size: 14px">rsenv sops encrypt</text>
-  <text class="note" x="324" y="253" text-anchor="start">encrypt vault at rest</text>
-  <rect class="row" x="24" y="286" width="760" height="28" rx="14"/>
-  <text class="note strong" x="100" y="305" text-anchor="start">… work …</text>
+  <text class="mono strong" x="100" y="201" text-anchor="start" style="font-size: 14px">rsenv swap in compose.yml</text>
+  <text class="note" x="384" y="201" text-anchor="start">your variant in, the original parked in the vault</text>
+  <rect class="row" x="24" y="234" width="816" height="28" rx="14"/>
+  <text class="note strong" x="100" y="253" text-anchor="start">… work …   rsenv swap sync saves your edits into the vault copy</text>
+  <circle class="warn" cx="64" cy="300" r="16"/>
+  <text class="strong ink-warn" x="64" y="305" text-anchor="middle">5</text>
+  <text class="mono strong" x="100" y="305" text-anchor="start" style="font-size: 14px">rsenv vault commit -a</text>
+  <text class="note" x="384" y="305" text-anchor="start">sync, encrypt, commit this vault: a checkpoint</text>
   <circle class="ok" cx="64" cy="352" r="16"/>
   <text class="strong ink-ok" x="64" y="357" text-anchor="middle">6</text>
   <text class="mono strong" x="100" y="357" text-anchor="start" style="font-size: 14px">rsenv swap out</text>
-  <text class="note" x="324" y="357" text-anchor="start">restore originals, no traces</text>
-  <circle class="warn" cx="64" cy="404" r="16"/>
-  <text class="strong ink-warn" x="64" y="409" text-anchor="middle">7</text>
-  <text class="mono strong" x="100" y="409" text-anchor="start" style="font-size: 14px">rsenv sops encrypt</text>
-  <text class="note" x="324" y="409" text-anchor="start">re-encrypt if changed</text>
+  <text class="note" x="384" y="357" text-anchor="start">original back; your edits stay in the vault</text>
 </svg>

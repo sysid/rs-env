@@ -1,7 +1,8 @@
 //! Vault commit service — `rsenv vault commit`.
 //!
-//! Makes ONE commit scoped to this project's vault directory. It does NOT swap anything:
-//! it requires the project to be swapped out already and refuses otherwise.
+//! Makes ONE commit scoped to this project's vault directory. Entries this host has
+//! swapped in are synced first (`swap sync`), so the commit records the live content;
+//! they stay swapped in.
 //!
 //! # Why this exists
 //!
@@ -19,6 +20,7 @@ use tracing::{debug, instrument};
 
 use crate::application::error::{ApplicationError, ApplicationResult};
 use crate::application::services::{SopsService, SwapService, VaultService};
+use crate::cli::output;
 use crate::config::Settings;
 use crate::infrastructure::traits::CommandRunner;
 
@@ -97,6 +99,19 @@ pub struct CommitOutcome {
     pub project_commit: ProjectCommit,
 }
 
+/// Result of `vault commit --global`.
+#[derive(Debug, Default)]
+pub struct GlobalCommitOutcome {
+    /// Vaults that got a commit, by vault directory name
+    pub committed: Vec<(String, CommitOutcome)>,
+    /// Vaults skipped because their recorded project is gone or uses another vault
+    pub skipped: Vec<String>,
+    /// Vaults that failed; each is left uncommitted
+    pub failures: Vec<(String, ApplicationError)>,
+    /// Whether the vault repo was pushed (only when nothing failed)
+    pub pushed: bool,
+}
+
 /// Commits a single project's vault data.
 pub struct VaultCommitService {
     swap: Arc<SwapService>,
@@ -126,7 +141,9 @@ impl VaultCommitService {
 
     /// Commit this project's vault data.
     ///
-    /// Requires the project to be swapped out already — see `require_swapped_out`.
+    /// Order: sync swapped-in entries -> encrypt -> bring ciphertext changes back into the
+    /// project copies (re-recording their locks) -> stage -> commit. A failing sync aborts
+    /// before anything is encrypted or committed.
     #[instrument(skip(self))]
     pub fn commit(
         &self,
@@ -139,9 +156,8 @@ impl VaultCommitService {
             .ok_or_else(|| ApplicationError::VaultNotInitialized(project_dir.to_path_buf()))?;
         let vault_path = vault.path.clone();
 
-        // Swapping out is the user's call, not this command's. All it does is refuse to
-        // record a vault that does not yet hold the live bytes.
-        self.require_swapped_out(project_dir)?;
+        // The vault copies must hold the live bytes before anything is recorded.
+        self.swap.sync(project_dir, &[], false)?;
 
         let project_commit = self.probe_project(project_dir);
         debug!("commit: project state {:?}", project_commit);
@@ -150,10 +166,21 @@ impl VaultCommitService {
         // they were derived from rather than whatever `.enc` happened to exist.
         let encrypted = if self.settings.sops.encrypt_on_commit && !opts.no_encrypt {
             debug!("commit: encrypting {}", vault_path.display());
-            self.sops.encrypt_all(Some(&vault_path))?
+            // A failure can leave other files' new ciphertexts in swapped-in vault copies.
+            // Adopt them anyway, or the stale locks blame rsenv's own writes on the user.
+            self.sops.encrypt_all(Some(&vault_path)).inspect_err(|_| {
+                if let Err(e) = self.swap.adopt_encrypted(project_dir) {
+                    output::warning(&format!(
+                        "Could not bring new ciphertexts into swapped-in project copies: {e}"
+                    ));
+                }
+            })?
         } else {
             Vec::new()
         };
+        if !encrypted.is_empty() {
+            self.swap.adopt_encrypted(project_dir)?;
+        }
 
         self.git(&vault_path, &["add", "-A", "."])?;
 
@@ -212,33 +239,64 @@ impl VaultCommitService {
         })
     }
 
-    /// Refuse unless everything this host swapped in has been swapped out again.
+    /// Commit every vault under `vault_base_dir`, one commit per vault with changes.
     ///
-    /// While a file is swapped in, the vault holds a frozen sentinel and the project holds
-    /// the live bytes, so committing the vault would record stale content. Swapping out is
-    /// left to the user precisely so that their `direnv`-aware wrapper stays in the loop.
-    ///
-    /// Scoped to this host: a foreign-host sentinel is another machine's baseline, which
-    /// `swap_out` refuses to touch, so blocking on it would leave no way forward.
-    fn require_swapped_out(&self, project_dir: &Path) -> ApplicationResult<()> {
-        let still_in: Vec<String> = self
-            .swap
-            .swapped_in_here(project_dir)?
-            .into_iter()
-            .map(|f| {
-                f.project_path
-                    .strip_prefix(project_dir)
-                    .unwrap_or(&f.project_path)
-                    .display()
-                    .to_string()
-            })
-            .collect();
+    /// Each vault is committed through its recorded project exactly like [`Self::commit`]
+    /// (sync, encrypt, commit), so swapped-in entries are captured. A failing vault is
+    /// reported and left uncommitted while the others proceed; `opts.push` pushes once at
+    /// the end, and only if nothing failed. Does not depend on the current directory.
+    /// `opts.auto` must be set: an editor cannot open once per vault in a sweep.
+    #[instrument(skip(self))]
+    pub fn commit_global(
+        &self,
+        vault_base_dir: &Path,
+        opts: &CommitOptions,
+    ) -> ApplicationResult<GlobalCommitOutcome> {
+        let per_vault = CommitOptions {
+            push: false,
+            ..*opts
+        };
+        let mut outcome = GlobalCommitOutcome::default();
 
-        if still_in.is_empty() {
-            return Ok(());
+        for recorded in self.swap.recorded_vaults(vault_base_dir) {
+            let id = recorded.vault_id.clone();
+            match self.vault_of(&recorded.project_path) {
+                Some(path) if same_dir(&path, &recorded.vault_path) => {}
+                Some(_) | None => {
+                    output::warning(&format!(
+                        "Skipping vault {id}: its project {} is missing or no longer uses \
+                         it.\n  Fix: rsenv vault reconnect {}",
+                        recorded.project_path.display(),
+                        recorded.vault_path.join("dot.envrc").display()
+                    ));
+                    outcome.skipped.push(id);
+                    continue;
+                }
+            }
+            match self.commit(&recorded.project_path, &per_vault) {
+                Ok(result) if result.commit.is_some() => outcome.committed.push((id, result)),
+                Ok(_) => debug!("commit_global: {id} has nothing to commit"),
+                Err(e) => outcome.failures.push((id, e)),
+            }
         }
-        debug!("commit: refusing, {} entries swapped in", still_in.len());
-        Err(ApplicationError::ProjectSwappedIn { paths: still_in })
+
+        if opts.push && outcome.failures.is_empty() {
+            self.git(vault_base_dir, &["push"])?;
+            outcome.pushed = true;
+        }
+        Ok(outcome)
+    }
+
+    /// The vault a project directory uses, if it exists and has one.
+    fn vault_of(&self, project_dir: &Path) -> Option<PathBuf> {
+        if !project_dir.is_dir() {
+            return None;
+        }
+        self.vault_service
+            .get(project_dir)
+            .ok()
+            .flatten()
+            .map(|v| v.path)
     }
 
     // ============================================================
@@ -433,6 +491,15 @@ fn build_message(
         msg.push_str(&format!(" {} {}\n", change.status, change.path.display()));
     }
     msg
+}
+
+/// Compare directories by identity: recorded paths and resolved paths may differ by
+/// symlinks (`/tmp` vs `/private/tmp`).
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 #[cfg(test)]

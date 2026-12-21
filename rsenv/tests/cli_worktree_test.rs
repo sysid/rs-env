@@ -178,6 +178,8 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, String> {
 #[case::swap_out_all(&["swap", "out"])]
 #[case::swap_out_path(&["swap", "out", "thoughts"])]
 #[case::swap_init(&["swap", "init", "local.txt"])]
+#[case::swap_sync_all(&["swap", "sync"])]
+#[case::swap_sync_path(&["swap", "sync", "--force", "thoughts"])]
 #[case::swap_delete(&["swap", "delete", "-y", "thoughts"])]
 #[case::guard_add(&["guard", "add", "local.txt"])]
 #[case::guard_restore(&["guard", "restore", "secret.txt"])]
@@ -1044,25 +1046,31 @@ fn given_checkout_kind_when_info_check_then_exit_code_unchanged(
 // Review fixes
 // ============================================================
 
-/// `vault commit` never swaps out: it requires the project swapped out already, and
-/// `swap out` is where borrowers are checked. So commit names `swap out` as the
-/// remedy, not detach, and has no `--allow-borrowed` that could not change anything.
+/// `vault commit` never swaps out: it syncs swapped-in entries and leaves them in place,
+/// so links a worktree borrows stay valid. Hence no borrower check, and no
+/// `--allow-borrowed` that could not change anything.
 #[test]
-fn given_worktree_borrows_entry_when_vault_commit_in_main_then_asks_for_swap_out() {
+fn given_worktree_borrows_entry_when_vault_commit_in_main_then_commits_and_links_survive() {
     // Arrange
     let fx = fixture();
     fx.attach_by_hand();
-    let vault_before = snapshot(&fx.vault);
+    let base = fx.vault.parent().unwrap().parent().unwrap();
+    git(base, &["init", "-q", "--template=", "-b", "main"]);
+    git(base, &["config", "user.email", "test@example.com"]);
+    git(base, &["config", "user.name", "Test User"]);
+    git(base, &["config", "commit.gpgsign", "false"]);
+    // Plaintext guarded fixtures stay out of the commit, as the real vault gitignore does.
+    fs::write(base.join(".gitignore"), "guarded/\nenvs/\ndot.envrc\n").unwrap();
+    let wt_before = snapshot(&fx.wt);
 
     // Act
-    let out = fx.rsenv(&fx.main, &["vault", "commit", "--auto"]);
+    let out = fx.rsenv(&fx.main, &["vault", "commit", "--auto", "--no-encrypt"]);
 
     // Assert
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "{out:?}");
-    assert!(stderr.contains("rsenv swap out"), "{stderr}");
-    assert!(!stderr.contains("--allow-borrowed"), "{stderr}");
-    assert_eq!(snapshot(&fx.vault), vault_before);
+    assert!(out.status.success(), "{out:?}");
+    let log = git_out(base, &["log", "--oneline"]);
+    assert_eq!(log.lines().count(), 1, "{log}");
+    assert_eq!(snapshot(&fx.wt), wt_before, "borrowed links must survive");
 }
 
 #[test]
@@ -1220,4 +1228,60 @@ fn given_unattached_worktree_with_own_envrc_when_env_envrc_then_updated() {
     assert!(fs::read_to_string(fx.wt.join(".envrc"))
         .unwrap()
         .contains("STAGE=staging"));
+}
+
+// ============================================================
+// vault commit --global
+// ============================================================
+
+/// Make the fixture's base dir a git repo whose gitignore keeps plaintext fixtures out.
+fn version_base(fx: &Fixture) -> PathBuf {
+    let base = fx.vault.parent().unwrap().parent().unwrap().to_path_buf();
+    git(&base, &["init", "-q", "--template=", "-b", "main"]);
+    git(&base, &["config", "user.email", "test@example.com"]);
+    git(&base, &["config", "user.name", "Test User"]);
+    git(&base, &["config", "commit.gpgsign", "false"]);
+    fs::write(base.join(".gitignore"), "guarded/\nenvs/\ndot.envrc\n").unwrap();
+    base
+}
+
+#[test]
+fn given_global_without_auto_when_vault_commit_then_usage_error() {
+    // Arrange
+    let fx = fixture();
+
+    // Act
+    let out = fx.rsenv(&fx.main, &["vault", "commit", "--global"]);
+
+    // Assert: an editor cannot open once per vault in a sweep
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("--auto"),
+        "must name the missing flag: {stderr}"
+    );
+}
+
+#[rstest]
+#[case::linked_worktree(true)]
+#[case::unrelated_dir(false)]
+fn given_any_cwd_when_vault_commit_global_then_commits_the_vault(#[case] in_worktree: bool) {
+    // Arrange
+    let fx = fixture();
+    fx.attach_by_hand();
+    let base = version_base(&fx);
+    let elsewhere = tempfile::TempDir::new().unwrap();
+    let cwd = if in_worktree {
+        fx.wt.clone()
+    } else {
+        elsewhere.path().to_path_buf()
+    };
+
+    // Act
+    let out = fx.rsenv(&cwd, &["vault", "commit", "--global", "-a", "--no-encrypt"]);
+
+    // Assert
+    assert!(out.status.success(), "{out:?}");
+    let log = git_out(&base, &["log", "--oneline"]);
+    assert_eq!(log.lines().count(), 1, "{log}");
 }

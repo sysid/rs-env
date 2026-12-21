@@ -33,9 +33,11 @@ TERMS
   leaf           An env file that no other env file names as parent: the one you build.
   guard          Move a file into <vault>/guarded/ for good and leave a symlink in its
                  place. For secrets the project needs on disk but must never commit.
-  swap           Temporarily replace a project file or directory with a variant kept in
-                 <vault>/swap/ (e.g. a dev-only config), and later put the original
-                 back. Swapped-in state is per host: one host at a time.
+  swap           Temporarily replace a project file or directory with a copy of a variant
+                 kept in <vault>/swap/ (e.g. a dev-only config), and later put the
+                 original back. Edits flow back into the vault copy on `swap sync`,
+                 `swap out` and `vault commit`. Swapped-in state is per host: one host
+                 at a time.
   linked worktree
                  A checkout made by `git worktree add`. The vault belongs to the main
                  checkout; a worktree borrows main's files through symlinks
@@ -431,19 +433,23 @@ pub enum SwapCommands {
     /// Put the vault variants of files in place, backing up the originals
     ///
     /// For each path the original (if any) is moved to <vault>/swap/<path>.rsenv_original
-    /// and the variant from <vault>/swap/<path> takes its place. A sentinel records that
-    /// this host has it swapped in; a path swapped in on another host is refused.
-    /// Repeating on the same host is a no-op. Paths are relative to the project.
+    /// and a copy of the variant from <vault>/swap/<path> takes its place; the vault copy
+    /// stays. A lock <path>@@<host>@@rsenv_active records that this host has it swapped
+    /// in; a path swapped in on another host, or nested with a swapped-in entry, is
+    /// refused. Repeating on the same host is a no-op. Paths are relative to the project.
     #[command(verbatim_doc_comment)]
     In {
         /// Project paths (files or directories) previously set up with `swap init`
         files: Vec<PathBuf>,
     },
 
-    /// Move edited variants back into the vault and restore the originals
+    /// Sync edited variants into the vault and restore the originals
     ///
-    /// Without paths: every swapped-in entry of the project. With --global: every vault
-    /// under <base_dir>/vaults (or --vault-base). Paths are relative to the project.
+    /// Refused per entry, like `swap sync`, when its vault copy changed since the last
+    /// sync. Without paths: every swapped-in entry of the project. With --global: every
+    /// vault under <base_dir>/vaults (or --vault-base), this host's entries only; a
+    /// failing vault stays swapped in, the rest proceed, and the exit code is non-zero.
+    /// Paths are relative to the project.
     #[command(verbatim_doc_comment)]
     Out {
         /// Project paths to swap out (default: all of the project's entries)
@@ -488,7 +494,24 @@ pub enum SwapCommands {
         vault_base: Option<PathBuf>,
     },
 
-    /// Show what changed in swapped-in files since they were swapped in
+    /// Copy swapped-in content back into the vault; entries stay swapped in
+    ///
+    /// The vault copy is what `vault commit` versions. Refuses an entry whose vault
+    /// copy changed since the last swap-in or sync (an edit or `git pull` in the
+    /// vault), since syncing would overwrite that change: compare with `swap diff`,
+    /// then `--force` to make the project content win.
+    #[command(verbatim_doc_comment)]
+    Sync {
+        /// Paths to sync: a swapped entry, a path inside one, or an ancestor.
+        /// If empty, syncs all entries this host has swapped in.
+        #[arg(verbatim_doc_comment)]
+        files: Vec<PathBuf>,
+        /// Overwrite vault copies that changed since the last sync
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// Show what changed in swapped-in files since the last swap-in or sync
     #[command(verbatim_doc_comment)]
     Diff {
         /// Paths to diff: a swapped entry, a path inside one, or an ancestor.
@@ -511,6 +534,27 @@ pub enum SwapCommands {
         /// Silent mode: exit code only (0=clean, 1=changes, 2=unmanaged)
         #[arg(short, long)]
         silent: bool,
+    },
+
+    /// Show the vault repo's history of the project's swap entries
+    ///
+    /// Lists the commits of the base-dir repo that changed this project's swap entries,
+    /// newest first, with a per-file summary (or patches with -p). Paths are relative to
+    /// the vault's swap/ directory and keep their vault names (dot.claude, not .claude).
+    /// History that rsenv 7 recorded under swap sentinels (<path>@@<host>@@rsenv_active)
+    /// is not shown.
+    #[command(verbatim_doc_comment)]
+    Log {
+        /// Paths to show: a swap entry, a path inside one, or an ancestor.
+        /// If empty, shows all of the project's swap entries.
+        #[arg(verbatim_doc_comment)]
+        files: Vec<PathBuf>,
+        /// Show patches instead of the per-file summary
+        #[arg(short, long)]
+        patch: bool,
+        /// Do not pipe the output through the pager
+        #[arg(long)]
+        no_pager: bool,
     },
 
     /// Remove entries from the vault; the project returns to its swapped-out state
@@ -578,14 +622,22 @@ pub enum VaultCommands {
 
     /// Commit this project's vault data to the vault repo
     ///
-    /// Requires the project to be swapped out (`rsenv swap out`); refuses and names the
-    /// swapped-in paths otherwise. Makes one commit scoped to this project's vault
-    /// directory, stamped with the project's HEAD as the link back to the project state.
+    /// Syncs the entries this host has swapped in first (`rsenv swap sync`), so the
+    /// commit records the live content; they stay swapped in. Makes one commit scoped to
+    /// this project's vault directory, stamped with the project's HEAD as the link back
+    /// to the project state.
+    ///
+    /// --global commits every vault under <base_dir>/vaults the same way, one commit per
+    /// vault with changes, from any directory. A failing vault is reported and left
+    /// uncommitted; the others proceed, and --push then pushes nothing.
     #[command(verbatim_doc_comment)]
     Commit {
         /// Use a generated commit message instead of opening the editor
         #[arg(short = 'a', long)]
         auto: bool,
+        /// Commit every vault, not just this project's (requires -a)
+        #[arg(short, long, requires = "auto")]
+        global: bool,
         /// Push the vault repo after committing
         #[arg(long)]
         push: bool,

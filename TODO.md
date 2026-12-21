@@ -12,32 +12,6 @@ production call sites. It is referenced only by the `lib.rs` doc example (`lib.r
 and a re-export (`lib.rs:36`). The real composition happens in the `main.rs` handlers.
 Delete the module, the `di` mod and the `lib.rs` references.
 
-## 2. Swap: a path given by its vault name is used unnormalized
-
-One root cause, two symptoms. `swap_in` records `SwapFile { project_path: project_file }`
-(`swap.rs:635`) from the path the user passed, but `restore_dotfiles` (`swap.rs:633`) may
-already have renamed it.
-
-- **Directory, data loss:** `rsenv swap in dot.x` moves the content to `dot.x`, the dir
-  branch of `restore_dotfiles` renames the root to `.x`, but `dot.x` is recorded. A later
-  `swap out dot.x` finds nothing, silently loses the override and leaves `.x` orphaned.
-  Tab completion against the vault offers exactly this neutralized name.
-- **File, wrong report:** `status_impl` maps vault→project with `restore_path`
-  unconditionally (`swap.rs:1053,1079`), but the file branch of `restore_dotfiles` only
-  renames when `is_dotfile(name)`, which is false for `dot.gitignore`. The project file
-  keeps the name `dot.gitignore` while `status` claims `.gitignore`. `swap diff` works
-  around this by probing the disk.
-
-Fix: normalize the user-given path to its project-side name once at the entry point, so
-record, rename and status agree. Write tests for both symptoms first.
-
-## 3. Swap: `neutralize_dotfiles` can overwrite data
-
-The directory branch does `fs.rename(".foo", "dot.foo")` (`swap.rs:302`). On Unix `rename`
-silently replaces an existing destination, so a directory containing both `.foo` and a
-literal `dot.foo` loses the latter on `swap init`/`swap out`. The single-file path already
-guards against this ("vault already has file"). Apply the same guard and fail with an error.
-
 ---
 
 ## Won't do

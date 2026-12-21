@@ -12,10 +12,16 @@
 //!
 //! SWAPPED IN:
 //! project/                          vault/swap/
-//!   config.yml <- override (moved)    config.yml.<host>.rsenv_active <- sentinel
+//!   config.yml <- override (copy)     config.yml <- vault copy (canonical, committed)
+//!                                     config.yml@@<host>@@rsenv_active <- lock
 //!                                     config.yml.rsenv_original <- backup
-//!                                     (config.yml GONE - moved to project)
 //! ```
+//!
+//! The vault copy stays in place while swapped in; `swap sync` (also run by `swap out`
+//! and `vault commit`) mirrors the project content back into it. The lock records the
+//! vault copy's content hash at the last swap-in or sync, so a sync refuses to overwrite
+//! a vault copy that changed behind rsenv's back. Nested entries are never swapped in at
+//! the same time.
 //!
 //! ## Dot-file Handling
 //!
@@ -33,9 +39,10 @@ use walkdir::WalkDir;
 use crate::application::dotfile::{
     is_dotfile, neutralize_name, neutralize_path, restore_name, restore_path,
 };
-use crate::application::hash::encrypted_siblings;
+use crate::application::hash::{encrypted_siblings, parse_encrypted_filename, tree_hash};
 use crate::application::parse_rsenv_metadata;
 use crate::application::services::VaultService;
+use crate::application::swap_lock::SwapLock;
 use crate::application::{ApplicationError, ApplicationResult, DeleteProblem, IoResultExt};
 use crate::cli::output;
 use crate::config::Settings;
@@ -83,6 +90,27 @@ pub struct SwapEntryDiff {
     /// The swapped entry is missing from the project entirely - an interrupted swap-in,
     /// or a manual deletion. Reported as one fact rather than N deletions.
     pub project_root_missing: bool,
+    /// The vault copy changed since the last swap-in or sync: the next sync would refuse.
+    pub vault_changed: bool,
+}
+
+/// Result of `swap out --global`.
+#[derive(Debug, Default)]
+pub struct GlobalSwapOut {
+    /// Vaults whose entries (swapped in by this host) were swapped out
+    pub swapped_out: Vec<VaultSwapStatus>,
+    /// Vaults that failed, by vault directory name; each is left swapped in
+    pub failures: Vec<(String, ApplicationError)>,
+}
+
+/// A vault found under the vaults directory, with the project it records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedVault {
+    /// Vault directory name (`<name>-<id>`)
+    pub vault_id: String,
+    pub vault_path: PathBuf,
+    /// `sourceDir` from the vault's metadata; may no longer exist
+    pub project_path: PathBuf,
 }
 
 /// One validated entry of a `swap delete`: everything `apply_delete` needs, so the CLI
@@ -219,6 +247,111 @@ impl SwapService {
     // Helper methods for vault paths
     // ============================================================
 
+    /// Resolve a user-given swap path to `(absolute project path, path relative to project)`.
+    ///
+    /// With `to_project_name`, a path given by its vault name (`dot.x`, which tab completion
+    /// against the vault offers) is mapped to its project-side name (`.x`) first, so that
+    /// recording, backup, rename and status all agree on one path. A literal `dot.*` project
+    /// name cannot be told apart from a neutralized one (`neutralize_name` is not injective);
+    /// it maps to the dot-file, as `restore_dotfiles` already does inside swapped directories.
+    fn resolve_entry(
+        project_dir: &Path,
+        file: &Path,
+        to_project_name: bool,
+    ) -> ApplicationResult<(PathBuf, PathBuf)> {
+        // Sanitize trailing whitespace (NBSP from copy-paste) before anything else
+        let project_file = if file.is_absolute() {
+            sanitize_path(file)
+        } else {
+            sanitize_path(&project_dir.join(file))
+        };
+        let relative = project_file
+            .strip_prefix(project_dir)
+            .map_err(|_| ApplicationError::OperationFailed {
+                context: format!(
+                    "file {} is not within project {}",
+                    project_file.display(),
+                    project_dir.display()
+                ),
+                source: Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "file not in project",
+                )),
+            })?
+            .to_path_buf();
+        let relative = if to_project_name {
+            restore_path(&relative)
+        } else {
+            relative
+        };
+        Ok((project_dir.join(&relative), relative))
+    }
+
+    /// Write the lock for an entry whose vault copy is `vault_file`.
+    fn write_lock(&self, lock_path: &Path, vault_file: &Path) -> ApplicationResult<()> {
+        let hash = tree_hash(self.fs.as_ref(), vault_file)?;
+        self.fs
+            .ensure_parent(lock_path)
+            .with_path_context("create lock parent for", lock_path)?;
+        self.fs
+            .write(lock_path, &SwapLock::new(hash).render())
+            .with_path_context("write swap lock", lock_path)?;
+        Ok(())
+    }
+
+    /// Read a lock; an unreadable or foreign-format entry is an error, never "unlocked".
+    fn read_lock(&self, lock_path: &Path) -> ApplicationResult<SwapLock> {
+        let text = if self.fs.is_dir(lock_path) {
+            // An older rsenv's directory sentinel: a content copy, not a lock.
+            None
+        } else {
+            Some(
+                self.fs
+                    .read_to_string(lock_path)
+                    .with_path_context("read swap lock", lock_path)?,
+            )
+        };
+        text.as_deref()
+            .and_then(SwapLock::parse)
+            .ok_or_else(|| ApplicationError::OperationFailed {
+                context: format!(
+                    "{} is not a swap lock of this rsenv version. Resolve a merge conflict in it, \
+                 or swap the entry out with the rsenv that swapped it in; a file of that name \
+                 inside a swap entry must be renamed",
+                    lock_path.display()
+                ),
+                source: Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "invalid swap lock",
+                )),
+            })
+    }
+
+    /// Refuse an entry that lies inside, or contains, an entry that is swapped in.
+    fn refuse_nested(&self, swap_dir: &Path, vault_relative: &Path) -> ApplicationResult<()> {
+        let nested = self.find_sentinels(swap_dir)?.into_iter().find(|s| {
+            s.vault_relative != vault_relative
+                && (s.vault_relative.starts_with(vault_relative)
+                    || vault_relative.starts_with(&s.vault_relative))
+        });
+        match nested {
+            None => Ok(()),
+            Some(other) => Err(ApplicationError::OperationFailed {
+                context: format!(
+                    "{} is nested with {}, which is swapped in (host '{}'). Nested entries \
+                     cannot be swapped in at the same time: swap that one out first",
+                    restore_path(vault_relative).display(),
+                    restore_path(&other.vault_relative).display(),
+                    other.hostname
+                ),
+                source: Box::new(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "nested swap",
+                )),
+            }),
+        }
+    }
+
     /// Get sentinel path in vault for a file.
     /// Format: `vault/swap/<neutralized_rel_path>@@<hostname>@@rsenv_active`
     fn get_sentinel_path(swap_dir: &Path, relative: &Path, hostname: &str) -> PathBuf {
@@ -299,6 +432,9 @@ impl SwapService {
     /// Prevents dot-files in vault from having active effects (e.g., .gitignore
     /// affecting git's view of vault, .envrc being sourced by direnv).
     fn neutralize_dotfiles(&self, path: &Path) -> ApplicationResult<()> {
+        // Safety net: callers check before moving anything, but a rename here must never
+        // be allowed to replace an existing destination.
+        self.refuse_dotname_collisions(path)?;
         if self.fs.is_dir(path) {
             // For directories, we need to handle this carefully:
             // 1. First collect all dot-files/dirs to rename (to avoid iterator invalidation)
@@ -350,6 +486,58 @@ impl SwapService {
             }
         }
         Ok(())
+    }
+
+    /// Pairs `(.foo, dot.foo)` inside directory `path` that neutralizing would merge.
+    ///
+    /// On Unix `rename` silently replaces an existing destination, so renaming `.foo` onto
+    /// a literal `dot.foo` would destroy the latter.
+    fn find_dotname_collisions(&self, path: &Path) -> Vec<(PathBuf, PathBuf)> {
+        if !self.fs.is_dir(path) || self.fs.is_symlink(path) {
+            return Vec::new();
+        }
+        WalkDir::new(path)
+            .min_depth(1)
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                if !is_dotfile(name) {
+                    return None;
+                }
+                let target = entry
+                    .path()
+                    .with_file_name(neutralize_name(&name.to_string_lossy()));
+                self.fs
+                    .exists_or_is_symlink(&target)
+                    .then(|| (entry.path().to_path_buf(), target))
+            })
+            .collect()
+    }
+
+    /// Fail, changing nothing, if neutralizing `path` would merge two names into one.
+    ///
+    /// Called BEFORE content is moved, so a refusal leaves every file where it was.
+    fn refuse_dotname_collisions(&self, path: &Path) -> ApplicationResult<()> {
+        let collisions = self.find_dotname_collisions(path);
+        if collisions.is_empty() {
+            return Ok(());
+        }
+        let pairs: Vec<String> = collisions
+            .iter()
+            .map(|(dot, literal)| format!("  {} vs {}", dot.display(), literal.display()))
+            .collect();
+        Err(ApplicationError::OperationFailed {
+            context: format!(
+                "both a dot-file and its vault name exist; the vault stores `.foo` as \
+                 `dot.foo`, so one would overwrite the other. Rename one of each pair:\n{}",
+                pairs.join("\n")
+            ),
+            source: Box::new(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "dot-name collision",
+            )),
+        })
     }
 
     /// Restore neutralized dot-files in path: `dot.foo` → `.foo`
@@ -448,10 +636,10 @@ impl SwapService {
     /// Swap files in (replace project files with vault overrides).
     ///
     /// For each file:
-    /// 1. Check for existing swap (sentinel in vault)
-    /// 2. Create sentinel as COPY of vault content (before move)
+    /// 1. Check for existing swap (lock in vault) and refuse nested entries
+    /// 2. Write the lock with the vault copy's content hash
     /// 3. Backup original to vault: `<rel_path>.rsenv_original`
-    /// 4. MOVE vault content to project
+    /// 4. COPY vault content to project; the vault copy stays
     ///
     /// # Arguments
     /// * `project_dir` - Project directory
@@ -484,27 +672,8 @@ impl SwapService {
         let mut swapped = Vec::new();
 
         for file in files {
-            // Normalize to absolute project path, sanitizing trailing whitespace
-            let project_file = if file.is_absolute() {
-                sanitize_path(file)
-            } else {
-                sanitize_path(&project_dir.join(file))
-            };
-
-            // Get relative path for vault lookup
-            let relative = project_file.strip_prefix(project_dir).map_err(|_| {
-                ApplicationError::OperationFailed {
-                    context: format!(
-                        "file {} is not within project {}",
-                        project_file.display(),
-                        project_dir.display()
-                    ),
-                    source: Box::new(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "file not in project",
-                    )),
-                }
-            })?;
+            let (project_file, relative) = Self::resolve_entry(project_dir, file, true)?;
+            let relative = relative.as_path();
 
             // Compute vault path - first try neutralized form (expected after init/swap_out)
             let neutralized_relative = neutralize_path(relative);
@@ -569,6 +738,10 @@ impl SwapService {
                 });
             }
 
+            // 2a. No nested swaps: an entry inside or around a swapped-in one would put
+            //     one entry's lock and live content inside the other's copies.
+            self.refuse_nested(&swap_dir, &neutralize_path(relative))?;
+
             // 2b. Safety check: reject if bare dot-files exist in vault
             let bare_dotfiles = self.find_bare_dotfiles(&vault_file);
             if !bare_dotfiles.is_empty() {
@@ -600,15 +773,11 @@ impl SwapService {
                 });
             }
 
-            // 3. Create sentinel as COPY of vault content (before move)
+            // 3. Write the lock: marks the entry as swapped in on this host and records
+            //    the vault copy's hash, against which every later sync is checked.
             let sentinel_path = Self::get_sentinel_path(&swap_dir, relative, &hostname);
-            debug!("swap_in: creating sentinel at {}", sentinel_path.display());
-            self.fs
-                .ensure_parent(&sentinel_path)
-                .with_path_context("create sentinel parent for", &sentinel_path)?;
-            self.fs
-                .copy_any(&vault_file, &sentinel_path)
-                .with_path_context("create sentinel copy of", &vault_file)?;
+            debug!("swap_in: writing lock at {}", sentinel_path.display());
+            self.write_lock(&sentinel_path, &vault_file)?;
 
             // 4. Backup original to VAULT (if exists)
             // Use move_path for cross-device support (vault may be on different FS)
@@ -635,21 +804,22 @@ impl SwapService {
                     })?;
             }
 
-            // 5. MOVE vault content to project (vault file removed)
+            // 5. COPY vault content to project; the vault copy stays canonical
             debug!(
-                "swap_in: moving {} to {}",
+                "swap_in: copying {} to {}",
                 vault_file.display(),
                 project_file.display()
             );
-            self.fs.move_path(&vault_file, &project_file).map_err(|e| {
-                // Rollback: restore backup, remove sentinel
+            self.fs.copy_any(&vault_file, &project_file).map_err(|e| {
+                // Rollback: drop the partial copy, restore backup, remove lock
+                let _ = self.fs.remove_any(&project_file);
                 if self.fs.exists(&backup_path) {
                     let _ = self.fs.move_path(&backup_path, &project_file);
                 }
                 let _ = self.fs.remove_any(&sentinel_path);
                 ApplicationError::OperationFailed {
                     context: format!(
-                        "move {} to {}",
+                        "copy {} to {}",
                         vault_file.display(),
                         project_file.display()
                     ),
@@ -683,10 +853,11 @@ impl SwapService {
     /// Swap files out (restore original project files).
     ///
     /// For each file:
-    /// 1. Find sentinel in vault
-    /// 2. MOVE modified project content back to vault (captures changes!)
+    /// 1. Find lock in vault
+    /// 2. Sync project content into the vault copy (captures changes; refuses if the
+    ///    vault copy changed since the last sync), then remove the project copy
     /// 3. Restore original from backup in vault
-    /// 4. Remove sentinel
+    /// 4. Remove lock
     ///
     /// # Arguments
     /// * `project_dir` - Project directory
@@ -719,25 +890,8 @@ impl SwapService {
         let mut swapped = Vec::new();
 
         for file in files {
-            let project_file = if file.is_absolute() {
-                file.clone()
-            } else {
-                project_dir.join(file)
-            };
-
-            let relative = project_file.strip_prefix(project_dir).map_err(|_| {
-                ApplicationError::OperationFailed {
-                    context: format!(
-                        "file {} is not within project {}",
-                        project_file.display(),
-                        project_dir.display()
-                    ),
-                    source: Box::new(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "file not in project",
-                    )),
-                }
-            })?;
+            let (project_file, relative) = Self::resolve_entry(project_dir, file, true)?;
+            let relative = relative.as_path();
 
             // Neutralize path for vault storage (e.g., .github → dot.github)
             let neutralized_relative = neutralize_path(relative);
@@ -768,35 +922,19 @@ impl SwapService {
                         });
                     }
 
-                    // 1. MOVE modified project content back to vault (captures changes!)
-                    // Use move_path for cross-device support (vault may be on different FS)
-                    // Use exists_or_is_symlink to handle symlinks correctly
+                    // 1. Sync the project content into the vault copy (captures changes,
+                    //    refuses if the vault copy changed behind the lock), then drop the
+                    //    project copy: the vault copy now holds the same content.
+                    //    A missing project path is never mirrored as "delete everything".
                     let project_existed = self.fs.exists_or_is_symlink(&project_file);
                     if project_existed {
-                        debug!(
-                            "swap_out: moving {} to vault at {}",
-                            project_file.display(),
-                            vault_file.display()
-                        );
-                        self.fs
-                            .ensure_parent(&vault_file)
-                            .with_path_context("create vault parent for", &vault_file)?;
-                        self.fs.move_path(&project_file, &vault_file).map_err(|e| {
-                            ApplicationError::OperationFailed {
-                                context: format!(
-                                    "move {} to {}",
-                                    project_file.display(),
-                                    vault_file.display()
-                                ),
-                                source: Box::new(e),
-                            }
-                        })?;
-
-                        // Path is already neutralized, but for directories we still need to
-                        // neutralize any dotfiles INSIDE the directory
-                        if self.fs.is_dir(&vault_file) {
-                            self.neutralize_dotfiles(&vault_file)?;
-                        }
+                        let entry = SentinelEntry {
+                            sentinel_path: sentinel_path.clone(),
+                            vault_relative: neutralized_relative.clone(),
+                            hostname: sentinel_host.clone(),
+                        };
+                        self.sync_entry(&swap_dir, &entry, &project_file, false)?;
+                        self.discard_project_copy(&project_file)?;
                     }
 
                     // 2. Restore original from backup in VAULT
@@ -806,9 +944,10 @@ impl SwapService {
                             backup_path.display()
                         );
                         if let Err(e) = self.fs.move_path(&backup_path, &project_file) {
-                            // Rollback: move vault content back to project
+                            // Rollback: rebuild the project copy from the synced vault copy
                             if project_existed {
-                                let _ = self.fs.move_path(&vault_file, &project_file);
+                                let _ = self.fs.copy_any(&vault_file, &project_file);
+                                let _ = self.restore_dotfiles(&project_file);
                             }
                             return Err(ApplicationError::OperationFailed {
                                 context: format!(
@@ -849,6 +988,312 @@ impl SwapService {
         Ok(swapped)
     }
 
+    /// Remove a project copy whose content the vault copy already holds.
+    ///
+    /// The copy is first renamed aside in one step, so the entry's project path is either
+    /// whole or gone. Deleting in place could fail halfway (an entry that cannot be
+    /// unlinked) and leave a partial tree that the lock, just re-recorded by the sync,
+    /// would accept as the truth: the next sync would mirror the missing files out of the
+    /// vault copy too. A rest that cannot be deleted stays under the aside name, with a
+    /// warning; nothing in it is lost, the vault copy is complete.
+    fn discard_project_copy(&self, project_file: &Path) -> ApplicationResult<()> {
+        let name = project_file
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let aside = project_file.with_file_name(format!("{name}{REMOVING}"));
+        if self.fs.exists_or_is_symlink(&aside) {
+            self.fs
+                .remove_any(&aside)
+                .with_path_context("remove leftover of an earlier swap-out", &aside)?;
+        }
+        debug!(
+            "swap_out: discarding project copy {} via {}",
+            project_file.display(),
+            aside.display()
+        );
+        self.fs
+            .rename(project_file, &aside)
+            .with_path_context("move project copy aside", project_file)?;
+        if let Err(e) = self.fs.remove_any(&aside) {
+            output::warning(&format!(
+                "Could not delete all of {}: {}.\n  \
+                 Its content is safe in the vault; delete it by hand.",
+                aside.display(),
+                e
+            ));
+        }
+        Ok(())
+    }
+
+    /// Push the project content of swapped-in entries into their vault copies.
+    ///
+    /// The entries stay swapped in. Without paths: every entry this host has swapped in for
+    /// the project. Paths select like `swap diff` (an entry, a path inside one, or an
+    /// ancestor); a path selecting no such entry, or one swapped in elsewhere, is an error.
+    /// Each entry is refused if its vault copy changed since the last swap-in or sync,
+    /// unless `force`.
+    pub fn sync(
+        &self,
+        project_dir: &Path,
+        files: &[PathBuf],
+        force: bool,
+    ) -> ApplicationResult<Vec<SwapFile>> {
+        let vault = self
+            .vault_service
+            .get(project_dir)?
+            .ok_or_else(|| ApplicationError::VaultNotInitialized(project_dir.to_path_buf()))?;
+        let swap_dir = vault.path.join("swap");
+        let hostname = Self::get_hostname()?;
+
+        let wanted: Vec<PathBuf> = files
+            .iter()
+            .map(|f| Self::resolve_entry(project_dir, f, true).map(|(abs, _)| abs))
+            .collect::<ApplicationResult<_>>()?;
+        let overlaps = |root: &Path| {
+            wanted.is_empty()
+                || wanted
+                    .iter()
+                    .any(|w| root.starts_with(w) || w.starts_with(root))
+        };
+
+        let mut selected = Vec::new();
+        for sentinel in self.find_sentinels(&swap_dir)? {
+            let project_root = self.resolve_project_root(project_dir, &sentinel.vault_relative);
+            if !overlaps(&project_root) {
+                continue;
+            }
+            if sentinel.hostname != hostname {
+                if !wanted.is_empty() {
+                    return Err(ApplicationError::OperationFailed {
+                        context: format!(
+                            "{} is swapped in by host '{}', cannot sync from '{}'",
+                            project_root.display(),
+                            sentinel.hostname,
+                            hostname
+                        ),
+                        source: Box::new(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "swapped by different host",
+                        )),
+                    });
+                }
+                continue;
+            }
+            selected.push((sentinel, project_root));
+        }
+        if !wanted.is_empty() && selected.is_empty() {
+            return Err(ApplicationError::OperationFailed {
+                context: format!(
+                    "no swapped-in entry matches {}",
+                    files
+                        .iter()
+                        .map(|f| f.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                source: Box::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "nothing to sync",
+                )),
+            });
+        }
+
+        let mut synced = Vec::new();
+        for (sentinel, project_root) in selected {
+            self.sync_entry(&swap_dir, &sentinel, &project_root, force)?;
+            synced.push(SwapFile {
+                project_path: project_root,
+                vault_path: swap_dir.join(&sentinel.vault_relative),
+                state: SwapState::In {
+                    hostname: hostname.clone(),
+                },
+            });
+        }
+        Ok(synced)
+    }
+
+    /// Mirror one entry's project content into its vault copy, then re-record the lock.
+    ///
+    /// The new copy is built next to the old one and swapped in by renames inside `swap/`,
+    /// so a failure while copying leaves the old copy and lock untouched. A crash between
+    /// the two renames leaves only the `@@rsenv_sync_old` copy: the next sync then sees the
+    /// vault copy missing, refuses, and `--force` rebuilds it.
+    fn sync_entry(
+        &self,
+        swap_dir: &Path,
+        sentinel: &SentinelEntry,
+        project_root: &Path,
+        force: bool,
+    ) -> ApplicationResult<()> {
+        if !self.fs.exists_or_is_symlink(project_root) {
+            return Err(ApplicationError::OperationFailed {
+                context: format!(
+                    "{} is missing from the project; nothing to sync",
+                    project_root.display()
+                ),
+                source: Box::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "project copy missing",
+                )),
+            });
+        }
+        let lock = self.read_lock(&sentinel.sentinel_path)?;
+        let vault_file = swap_dir.join(&sentinel.vault_relative);
+        let vault_exists = self.fs.exists_or_is_symlink(&vault_file);
+
+        if !force {
+            let unchanged =
+                vault_exists && tree_hash(self.fs.as_ref(), &vault_file)? == lock.vault_hash;
+            if !unchanged {
+                return Err(ApplicationError::SyncConflict(project_root.to_path_buf()));
+            }
+        }
+        self.refuse_dotname_collisions(project_root)?;
+
+        let sibling = |suffix: &str| {
+            let name = vault_file
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            vault_file.with_file_name(format!("{name}{suffix}"))
+        };
+        let new = sibling(SYNC_NEW);
+        let old = sibling(SYNC_OLD);
+
+        // Leftovers of an interrupted sync. `new` is always garbage; `old` is garbage once
+        // the vault copy exists again, and otherwise the only surviving copy: kept.
+        if self.fs.exists_or_is_symlink(&new) {
+            self.fs
+                .remove_any(&new)
+                .with_path_context("remove stale sync copy", &new)?;
+        }
+        if vault_exists && self.fs.exists_or_is_symlink(&old) {
+            self.fs
+                .remove_any(&old)
+                .with_path_context("remove stale sync copy", &old)?;
+        }
+
+        debug!(
+            "sync: {} -> {}",
+            project_root.display(),
+            vault_file.display()
+        );
+        self.fs
+            .ensure_parent(&new)
+            .with_path_context("create vault parent for", &new)?;
+        let built = self
+            .fs
+            .copy_any(project_root, &new)
+            .with_path_context("copy project content for sync", project_root)
+            .and_then(|_| {
+                if self.fs.is_dir(&new) && !self.fs.is_symlink(&new) {
+                    self.neutralize_dotfiles(&new)
+                } else {
+                    Ok(())
+                }
+            });
+        if let Err(e) = built {
+            let _ = self.fs.remove_any(&new);
+            return Err(e);
+        }
+
+        if vault_exists {
+            self.fs
+                .rename(&vault_file, &old)
+                .with_path_context("move old vault copy aside", &vault_file)?;
+        }
+        if let Err(e) = self.fs.rename(&new, &vault_file) {
+            if vault_exists {
+                let _ = self.fs.rename(&old, &vault_file);
+            }
+            let _ = self.fs.remove_any(&new);
+            return Err(ApplicationError::OperationFailed {
+                context: format!("install synced copy at {}", vault_file.display()),
+                source: Box::new(e),
+            });
+        }
+        if self.fs.exists_or_is_symlink(&old) {
+            self.fs
+                .remove_any(&old)
+                .with_path_context("remove old vault copy", &old)?;
+        }
+
+        self.write_lock(&sentinel.sentinel_path, &vault_file)
+    }
+
+    /// After `vault commit` encrypted into swapped-in vault copies: bring the ciphertext
+    /// changes back into the project copies and re-record the locks.
+    ///
+    /// Encryption writes new ciphertexts into a vault copy and removes stale ones. Left
+    /// there alone, the next sync would restore the project's stale ciphertext and the
+    /// next commit would re-encrypt it: a noise commit per run. Only entries whose vault
+    /// copy changed since the sync are touched, and only their `*.enc` files.
+    pub fn adopt_encrypted(&self, project_dir: &Path) -> ApplicationResult<()> {
+        let Some(vault) = self.vault_service.get(project_dir)? else {
+            return Ok(());
+        };
+        let swap_dir = vault.path.join("swap");
+        let hostname = Self::get_hostname()?;
+
+        for sentinel in self.find_sentinels(&swap_dir)? {
+            if sentinel.hostname != hostname {
+                continue;
+            }
+            let vault_copy = swap_dir.join(&sentinel.vault_relative);
+            let project_root = self.resolve_project_root(project_dir, &sentinel.vault_relative);
+            let lock = self.read_lock(&sentinel.sentinel_path)?;
+            if tree_hash(self.fs.as_ref(), &vault_copy)? == lock.vault_hash {
+                continue;
+            }
+            if self.fs.is_dir(&vault_copy) && self.fs.is_dir(&project_root) {
+                self.mirror_ciphertexts(&vault_copy, &project_root)?;
+            }
+            self.write_lock(&sentinel.sentinel_path, &vault_copy)?;
+        }
+        Ok(())
+    }
+
+    /// Make the `*.enc` files under `project_root` equal those under `vault_copy`.
+    fn mirror_ciphertexts(&self, vault_copy: &Path, project_root: &Path) -> ApplicationResult<()> {
+        let ciphertexts = |root: &Path| -> Vec<PathBuf> {
+            WalkDir::new(root)
+                .follow_links(false)
+                .into_iter()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_type().is_file())
+                .filter(|e| parse_encrypted_filename(e.path()).is_some())
+                .filter_map(|e| e.path().strip_prefix(root).ok().map(Path::to_path_buf))
+                .collect()
+        };
+
+        for rel in ciphertexts(vault_copy) {
+            let from = vault_copy.join(&rel);
+            let to = project_root.join(restore_path(&rel));
+            let same = self.fs.exists(&to)
+                && self.fs.read_bytes(&to).ok() == self.fs.read_bytes(&from).ok();
+            if !same {
+                debug!("adopt_encrypted: {} -> {}", from.display(), to.display());
+                self.fs
+                    .ensure_parent(&to)
+                    .with_path_context("create project parent for", &to)?;
+                self.fs
+                    .copy(&from, &to)
+                    .with_path_context("copy ciphertext into project", &from)?;
+            }
+        }
+        for rel in ciphertexts(project_root) {
+            if !self.fs.exists(&vault_copy.join(neutralize_path(&rel))) {
+                let stale = project_root.join(&rel);
+                debug!("adopt_encrypted: removing stale {}", stale.display());
+                self.fs
+                    .remove_file(&stale)
+                    .with_path_context("remove stale ciphertext", &stale)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Initialize files in vault (move from project to vault).
     ///
     /// This is for first-time setup: moves project files to vault
@@ -880,25 +1325,27 @@ impl SwapService {
         let mut initialized = Vec::new();
 
         for file in files {
-            let project_file = if file.is_absolute() {
-                sanitize_path(file)
-            } else {
-                sanitize_path(&project_dir.join(file))
-            };
+            // The name is kept as given: init moves an existing project path, so there is
+            // nothing to normalize against.
+            let (project_file, relative) = Self::resolve_entry(project_dir, file, false)?;
+            let relative = relative.as_path();
 
-            let relative = project_file.strip_prefix(project_dir).map_err(|_| {
-                ApplicationError::OperationFailed {
+            // Every other swap command reads `dot.x` as the vault name of `.x`, so a literal
+            // `dot.x` would come back as a different project file.
+            if restore_path(relative) != relative {
+                return Err(ApplicationError::OperationFailed {
                     context: format!(
-                        "file {} is not within project {}",
-                        project_file.display(),
-                        project_dir.display()
+                        "{} cannot be managed: the vault stores `.foo` as `dot.foo`, so swap \
+                         commands would read it as {}. Rename it first",
+                        relative.display(),
+                        restore_path(relative).display()
                     ),
                     source: Box::new(std::io::Error::new(
                         std::io::ErrorKind::InvalidInput,
-                        "file not in project",
+                        "reserved dot. name",
                     )),
-                }
-            })?;
+                });
+            }
 
             // Neutralize path BEFORE creating vault file (e.g., .github → dot.github)
             let neutralized_relative = neutralize_path(relative);
@@ -925,6 +1372,10 @@ impl SwapService {
                     )),
                 });
             }
+
+            // Inside a swapped-in entry the vault path is content of its locked vault copy.
+            self.refuse_nested(&swap_dir, &neutralized_relative)?;
+            self.refuse_dotname_collisions(&project_file)?;
 
             // Create parent dirs in vault
             self.fs
@@ -1038,9 +1489,23 @@ impl SwapService {
         let mut files = Vec::new();
         let mut seen_paths = std::collections::HashSet::new();
 
+        // A swapped-in entry's vault copy stays in place; its content must not show up as
+        // swap units of its own.
+        let locked: Vec<PathBuf> = self
+            .find_sentinels(&swap_dir)?
+            .iter()
+            .map(|s| swap_dir.join(&s.vault_relative))
+            .collect();
+
         // Walk vault swap directory (files AND directories)
         for entry in WalkDir::new(&swap_dir)
             .into_iter()
+            .filter_entry(|e| {
+                !e.path()
+                    .ancestors()
+                    .skip(1)
+                    .any(|a| locked.iter().any(|l| l == a))
+            })
             .filter_map(|e| e.ok())
             .filter(|e| e.depth() > 0)
         {
@@ -1056,8 +1521,11 @@ impl SwapService {
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
 
-            // Skip backup files/directories
-            if name.ends_with(".rsenv_original") {
+            // Skip backups and in-flight sync copies
+            if name.ends_with(".rsenv_original")
+                || name.ends_with(SYNC_NEW)
+                || name.ends_with(SYNC_OLD)
+            {
                 continue;
             }
 
@@ -1131,43 +1599,58 @@ impl SwapService {
     /// are the swapped payload, not swap units of their own.
     fn find_sentinels(&self, swap_dir: &Path) -> ApplicationResult<Vec<SentinelEntry>> {
         let mut found = Vec::new();
+        let mut pending = vec![swap_dir.to_path_buf()];
 
-        for entry in WalkDir::new(swap_dir)
-            .into_iter()
-            .filter_entry(|e| !is_inside_special_dir(e.path()))
-            .filter_map(|e| e.ok())
-            .filter(|e| e.depth() > 0)
-        {
-            let entry_path = entry.path().to_path_buf();
-            let name = match entry_path.file_name() {
-                Some(n) => n.to_string_lossy().to_string(),
-                None => continue,
-            };
+        while let Some(dir) = pending.pop() {
+            let children: Vec<walkdir::DirEntry> = WalkDir::new(&dir)
+                .min_depth(1)
+                .max_depth(1)
+                .into_iter()
+                .filter_map(|e| e.ok())
+                .collect();
 
-            let (base_name, hostname) = match parse_sentinel_name(&name) {
-                Some(parsed) => parsed,
-                None => continue,
-            };
+            // Locks first: a directory with a lock beside it is a vault copy, whose
+            // content is payload, not more swap units.
+            let mut locked = std::collections::HashSet::new();
+            for child in &children {
+                let name = child.file_name().to_string_lossy().to_string();
+                let Some((base_name, hostname)) = parse_sentinel_name(&name) else {
+                    continue;
+                };
+                // Every lock-named entry is a lock: one that does not parse (a merge
+                // conflict, an older rsenv's content-copy sentinel) is an error, never
+                // "not swapped in". A swapped-out entry's content carrying such a name is
+                // refused too: it cannot be told apart from swap state.
+                self.read_lock(child.path())?;
+                locked.insert(base_name.to_string());
+                let vault_relative = dir
+                    .join(base_name)
+                    .strip_prefix(swap_dir)
+                    .map(Path::to_path_buf)
+                    .map_err(|_| ApplicationError::OperationFailed {
+                        context: format!("strip prefix from {}", dir.display()),
+                        source: Box::new(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "path error",
+                        )),
+                    })?;
+                found.push(SentinelEntry {
+                    sentinel_path: child.path().to_path_buf(),
+                    vault_relative,
+                    hostname: hostname.to_string(),
+                });
+            }
 
-            let parent = entry_path.parent().unwrap_or(swap_dir);
-            let base_vault_path = parent.join(base_name);
-            let vault_relative = base_vault_path.strip_prefix(swap_dir).map_err(|_| {
-                ApplicationError::OperationFailed {
-                    context: format!("strip prefix from {}", base_vault_path.display()),
-                    source: Box::new(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "path error",
-                    )),
+            for child in &children {
+                let name = child.file_name().to_string_lossy().to_string();
+                if child.file_type().is_dir() && !is_special_name(&name) && !locked.contains(&name)
+                {
+                    pending.push(child.path().to_path_buf());
                 }
-            })?;
-
-            found.push(SentinelEntry {
-                sentinel_path: entry_path.clone(),
-                vault_relative: vault_relative.to_path_buf(),
-                hostname: hostname.to_string(),
-            });
+            }
         }
 
+        found.sort_by(|a, b| a.vault_relative.cmp(&b.vault_relative));
         Ok(found)
     }
 
@@ -1263,6 +1746,35 @@ impl SwapService {
         baseline_root: &Path,
         project_root: &Path,
     ) -> ApplicationResult<Vec<SwapChange>> {
+        // No baseline at all (a vault copy lost to an interrupted sync): everything in the
+        // project is what a sync would write.
+        if !self.fs.exists_or_is_symlink(baseline_root) {
+            let added = |relative_path: PathBuf| SwapChange {
+                baseline_path: baseline_root.join(neutralize_path(&relative_path)),
+                project_path: project_root.join(&relative_path),
+                relative_path,
+                kind: SwapChangeKind::Added,
+                is_binary: false,
+            };
+            if !self.fs.is_dir(project_root) || self.fs.is_symlink(project_root) {
+                return Ok(vec![added(PathBuf::new())]);
+            }
+            let mut changes: Vec<SwapChange> = WalkDir::new(project_root)
+                .min_depth(1)
+                .into_iter()
+                .filter_map(|e| e.ok())
+                .filter_map(|e| {
+                    e.path()
+                        .strip_prefix(project_root)
+                        .ok()
+                        .map(Path::to_path_buf)
+                })
+                .map(added)
+                .collect();
+            changes.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+            return Ok(changes);
+        }
+
         // A non-directory entry is a single unit; the root IS the comparison.
         if !self.fs.is_dir(baseline_root) || self.fs.is_symlink(baseline_root) {
             return Ok(match self.compare_pair(baseline_root, project_root)? {
@@ -1348,11 +1860,11 @@ impl SwapService {
         Ok(changes)
     }
 
-    /// Diff swapped-in entries against their swap-in baseline.
+    /// Diff swapped-in entries against their vault copies.
     ///
-    /// Answers "what changed since swap-in" - the baseline is the sentinel copy taken when
-    /// the entry was swapped in, which is exactly what `swap out` will capture back into
-    /// the vault.
+    /// Answers "what would the next sync write" - the baseline is the vault copy, which
+    /// holds the content of the last swap-in or sync. Never refuses: an entry whose vault
+    /// copy changed behind the lock is flagged (`vault_changed`) instead.
     ///
     /// Sentinels are enumerated directly rather than via `status()`, because
     /// `filter_to_leaves` drops a swapped-in directory as soon as a descendant gets its own
@@ -1425,11 +1937,16 @@ impl SwapService {
                     hostname: sentinel.hostname,
                     changes: vec![],
                     project_root_missing: true,
+                    vault_changed: false,
                 });
                 continue;
             }
 
-            let mut changes = self.compare_entry(&sentinel.sentinel_path, &project_root)?;
+            let vault_copy = swap_dir.join(&sentinel.vault_relative);
+            let lock = self.read_lock(&sentinel.sentinel_path)?;
+            let vault_changed = !self.fs.exists_or_is_symlink(&vault_copy)
+                || tree_hash(self.fs.as_ref(), &vault_copy)? != lock.vault_hash;
+            let mut changes = self.compare_entry(&vault_copy, &project_root)?;
 
             // Narrow to the requested paths. The entry itself stays in the result even when
             // nothing under it matched, so callers can distinguish "this path is clean" from
@@ -1443,12 +1960,40 @@ impl SwapService {
                 hostname: sentinel.hostname,
                 changes,
                 project_root_missing: false,
+                vault_changed,
             });
         }
 
         diffs.sort_by(|a, b| a.project_path.cmp(&b.project_path));
         debug!("diff: {} swapped-in entries", diffs.len());
         Ok(diffs)
+    }
+
+    /// Where `swap log` looks: the vault directory and git pathspecs relative to `swap/`.
+    ///
+    /// Project paths map to vault names (`.claude` → `dot.claude`). A plain prefix mapping
+    /// gives `swap diff`'s pathspec semantics for free: git matches a pathspec at or below
+    /// it, so an entry, a path inside one, and an ancestor (`.`) all select correctly. No
+    /// paths means the whole `swap/` directory, which is the empty pathspec.
+    pub fn log_pathspecs(
+        &self,
+        project_dir: &Path,
+        files: &[PathBuf],
+    ) -> ApplicationResult<(PathBuf, Vec<PathBuf>)> {
+        let vault = self
+            .vault_service
+            .get(project_dir)?
+            .ok_or_else(|| ApplicationError::VaultNotInitialized(project_dir.to_path_buf()))?;
+
+        let mut specs = Vec::new();
+        for file in files {
+            let (_, relative) = Self::resolve_entry(project_dir, file, true)?;
+            specs.push(neutralize_path(&relative));
+        }
+        if specs.is_empty() {
+            specs.push(PathBuf::new());
+        }
+        Ok((vault.path, specs))
     }
 
     /// Swap out all projects under a base directory.
@@ -1505,6 +2050,46 @@ impl SwapService {
     ///
     /// # Returns
     /// Vec of VaultSwapStatus for vaults with active swaps (empty vec if all clean)
+    /// Every vault directly under `vault_base_dir` with readable rsenv metadata, and the
+    /// project directory it records (`sourceDir`, not checked for existence).
+    pub fn recorded_vaults(&self, vault_base_dir: &Path) -> Vec<RecordedVault> {
+        let mut found = Vec::new();
+        if !self.fs.exists(vault_base_dir) {
+            return found;
+        }
+        for entry in WalkDir::new(vault_base_dir)
+            .min_depth(1)
+            .max_depth(1) // Only immediate children (vaults are direct subdirs)
+            .sort_by_file_name()
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_dir())
+        {
+            let vault_path = entry.path().to_path_buf();
+            let dot_envrc_path = vault_path.join("dot.envrc");
+            let metadata = match self.fs.read_to_string(&dot_envrc_path) {
+                Ok(content) => parse_rsenv_metadata(&content),
+                Err(e) => {
+                    debug!("recorded_vaults: skipping {} ({})", vault_path.display(), e);
+                    continue;
+                }
+            };
+            let Some(metadata) = metadata else {
+                debug!(
+                    "recorded_vaults: no valid metadata in {}",
+                    dot_envrc_path.display()
+                );
+                continue;
+            };
+            found.push(RecordedVault {
+                vault_id: entry.file_name().to_string_lossy().to_string(),
+                project_path: PathBuf::from(expand_env_vars(&metadata.source_dir)),
+                vault_path,
+            });
+        }
+        found
+    }
+
     pub fn status_all_vaults(
         &self,
         vault_base_dir: &Path,
@@ -1520,56 +2105,12 @@ impl SwapService {
             return Ok(results);
         }
 
-        // Walk vault_base_dir looking for directories containing dot.envrc
-        for entry in WalkDir::new(vault_base_dir)
-            .min_depth(1)
-            .max_depth(1) // Only immediate children (vaults are direct subdirs)
-            .into_iter()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_dir())
+        for RecordedVault {
+            vault_id,
+            vault_path,
+            project_path,
+        } in self.recorded_vaults(vault_base_dir)
         {
-            let vault_path = entry.path().to_path_buf();
-            let dot_envrc_path = vault_path.join("dot.envrc");
-
-            // Skip if no dot.envrc (not a valid vault)
-            if !self.fs.exists(&dot_envrc_path) {
-                debug!(
-                    "status_all_vaults: skipping {} (no dot.envrc)",
-                    vault_path.display()
-                );
-                continue;
-            }
-
-            // Read and parse dot.envrc metadata
-            let content = match self.fs.read_to_string(&dot_envrc_path) {
-                Ok(c) => c,
-                Err(e) => {
-                    debug!(
-                        "status_all_vaults: failed to read {}: {}",
-                        dot_envrc_path.display(),
-                        e
-                    );
-                    continue;
-                }
-            };
-
-            let metadata = match parse_rsenv_metadata(&content) {
-                Some(m) => m,
-                None => {
-                    debug!(
-                        "status_all_vaults: no valid metadata in {}",
-                        dot_envrc_path.display()
-                    );
-                    continue;
-                }
-            };
-
-            let project_path = PathBuf::from(expand_env_vars(&metadata.source_dir));
-            let vault_id = vault_path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-
             // Validate metadata: warn if project path doesn't exist
             let project_path_valid = self.fs.exists(&project_path);
             if !project_path_valid {
@@ -1666,12 +2207,10 @@ impl SwapService {
     /// # Arguments
     /// * `vault_base_dir` - Directory containing vaults
     ///
-    /// # Returns
-    /// Vec of VaultSwapStatus for vaults that were processed (had active swaps)
-    pub fn swap_out_all_vaults(
-        &self,
-        vault_base_dir: &Path,
-    ) -> ApplicationResult<Vec<VaultSwapStatus>> {
+    /// Only entries this host swapped in are touched: another machine's lock is not ours
+    /// to release. A failing vault (e.g. a sync conflict) is recorded and left swapped
+    /// in; the remaining vaults still proceed.
+    pub fn swap_out_all_vaults(&self, vault_base_dir: &Path) -> ApplicationResult<GlobalSwapOut> {
         debug!(
             "swap_out_all_vaults: vault_base_dir={}",
             vault_base_dir.display()
@@ -1682,12 +2221,19 @@ impl SwapService {
 
         if statuses.is_empty() {
             debug!("swap_out_all_vaults: no active swaps found");
-            return Ok(vec![]);
+            return Ok(GlobalSwapOut::default());
         }
 
-        let mut results = Vec::new();
+        let hostname = Self::get_hostname()?;
+        let mut outcome = GlobalSwapOut::default();
 
-        for status in statuses {
+        for mut status in statuses {
+            status
+                .active_swaps
+                .retain(|s| matches!(&s.state, SwapState::In { hostname: h } if *h == hostname));
+            if status.active_swaps.is_empty() {
+                continue;
+            }
             match &status.project_path {
                 Some(project_path) => {
                     let swapped_in: Vec<PathBuf> = status
@@ -1702,8 +2248,10 @@ impl SwapService {
                         status.vault_id
                     );
 
-                    self.swap_out(project_path, &swapped_in)?;
-                    results.push(status);
+                    match self.swap_out(project_path, &swapped_in) {
+                        Ok(_) => outcome.swapped_out.push(status),
+                        Err(e) => outcome.failures.push((status.vault_id.clone(), e)),
+                    }
                 }
                 None => {
                     // Project path is invalid/stale - can't swap out without valid project
@@ -1717,8 +2265,12 @@ impl SwapService {
             }
         }
 
-        debug!("swap_out_all_vaults: processed {} vaults", results.len());
-        Ok(results)
+        debug!(
+            "swap_out_all_vaults: {} swapped out, {} failed",
+            outcome.swapped_out.len(),
+            outcome.failures.len()
+        );
+        Ok(outcome)
     }
 
     /// Validate a `swap delete` and describe what it would remove. Changes nothing.
@@ -1759,26 +2311,7 @@ impl SwapService {
         let mut problems = Vec::new();
 
         for file in files {
-            let project_path = if file.is_absolute() {
-                sanitize_path(file)
-            } else {
-                sanitize_path(&project_dir.join(file))
-            };
-
-            let relative = project_path
-                .strip_prefix(project_dir)
-                .map_err(|_| ApplicationError::OperationFailed {
-                    context: format!(
-                        "file {} is not within project {}",
-                        project_path.display(),
-                        project_dir.display()
-                    ),
-                    source: Box::new(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "file not in project",
-                    )),
-                })?
-                .to_path_buf();
+            let (project_path, relative) = Self::resolve_entry(project_dir, file, true)?;
 
             let sentinel_path = match self.find_any_sentinel(&swap_dir, &relative) {
                 Some((_, host)) if host != hostname => {
@@ -1795,6 +2328,10 @@ impl SwapService {
             // Vault stores neutralized dotfiles (e.g. .github → dot.github),
             // matching swap in/out/init. Without this the override is never found.
             let vault_path = swap_dir.join(neutralize_path(&relative));
+
+            // A path inside (or around) a swapped-in entry would delete content of its
+            // locked vault copy (or the lock itself).
+            self.refuse_nested(&swap_dir, &neutralize_path(&relative))?;
             let has_override = self.fs.exists_or_is_symlink(&vault_path);
             let backup_path = Some(Self::get_backup_path(&swap_dir, &relative))
                 .filter(|p| self.fs.exists_or_is_symlink(p));
@@ -1812,12 +2349,11 @@ impl SwapService {
                 continue;
             }
 
-            let modified = match &sentinel_path {
-                Some(sentinel) if self.fs.exists_or_is_symlink(&project_path) => {
-                    !self.compare_entry(sentinel, &project_path)?.is_empty()
-                }
-                _ => false,
-            };
+            // Unsynced edits: the project copy differs from the vault copy.
+            let modified = sentinel_path.is_some()
+                && has_override
+                && self.fs.exists_or_is_symlink(&project_path)
+                && !self.compare_entry(&vault_path, &project_path)?.is_empty();
 
             plan.push(SwapDeletion {
                 project_path,
@@ -1937,12 +2473,25 @@ fn is_inside_special_dir(path: &Path) -> bool {
     path.ancestors().skip(1).any(|ancestor| {
         ancestor
             .file_name()
-            .map(|n| {
-                let s = n.to_string_lossy();
-                s.ends_with("@@rsenv_active") || s.ends_with(".rsenv_original")
-            })
+            .map(|n| is_special_name(&n.to_string_lossy()))
             .unwrap_or(false)
     })
+}
+
+/// Suffix of the new vault copy a sync builds next to the old one.
+const SYNC_NEW: &str = "@@rsenv_sync_new";
+/// Suffix the old vault copy is renamed to while a sync swaps in the new one.
+const SYNC_OLD: &str = "@@rsenv_sync_old";
+
+/// Suffix a swapped-in project copy is renamed to by `swap out` before it is deleted.
+const REMOVING: &str = ".rsenv_removing";
+
+/// Names rsenv owns inside `swap/`: locks, backups and in-flight sync copies.
+fn is_special_name(name: &str) -> bool {
+    name.ends_with("@@rsenv_active")
+        || name.ends_with(".rsenv_original")
+        || name.ends_with(SYNC_NEW)
+        || name.ends_with(SYNC_OLD)
 }
 
 /// Parse a sentinel file name of the form `<base>@@<hostname>@@rsenv_active`.

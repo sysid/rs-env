@@ -179,7 +179,7 @@ def vault_concept():
     b += row(44, 96, 240, ".envrc", "symlink", kind="warn", h=34)
     b.append(t(44, 160, "your shell, after direnv loads it:", "note"))
     b += row(44, 172, 240, "RSENV_VAULT=…", kind="row", size=13)
-    b += card(536, 24, 320, 236, "vault", "Vault root", "~/.rsenv/vaults/myproject-a1b2c3d4/", "not in git", "vault")
+    b += card(536, 24, 320, 236, "vault", "Vault root", "~/.rsenv/vaults/myproject-a1b2c3d4/", "outside the project", "vault")
     b += rect(556, 80, 280, 160, "row", rx=10), t(572, 104, "dot.envrc", "mono strong", style="font-size: 14px")
     b.append(t(572, 130, "# rsenv section (managed)", "mono ink-muted", style="font-size: 12px"))
     b.append(t(572, 150, "export RSENV_VAULT=…", "mono ink-vault", style="font-size: 12px"))
@@ -196,26 +196,28 @@ def vault_concept():
 
 
 def swap_states():
-    b = card(24, 24, 300, 300, "proj", "Swapped out", "normal state")
+    b = card(24, 24, 300, 350, "proj", "Swapped out", "normal state")
     b.append(t(44, 100, "project/", "path"))
     b += row2(44, 108, 260, "docker-compose.yml", "official version")
     b.append(t(44, 184, "vault/swap/", "path"))
     b += row2(44, 192, 260, "docker-compose.yml", "your dev version", kind="vault")
-    b.append(t(44, 290, "git sees the official file", "note"))
-    b += card(456, 24, 400, 300, "ok", "Swapped in", "working")
+    b.append(t(44, 340, "git sees the official file", "note"))
+    b += card(456, 24, 400, 350, "ok", "Swapped in", "working")
     b.append(t(476, 100, "project/", "path"))
-    b += row2(476, 108, 360, "docker-compose.yml", "your dev version, moved here", kind="vault")
+    b += row2(476, 108, 360, "docker-compose.yml", "a copy of your dev version, edited here", kind="vault")
     b.append(t(476, 184, "vault/swap/", "path"))
-    b += row2(476, 192, 360, "docker-compose.yml.rsenv_original", "backup of the official version")
-    b += row2(476, 242, 360, "docker-compose.yml@@HOST@@rsenv_active", "sentinel: which host swapped in", kind="warn", size=12)
+    b += row2(476, 192, 360, "docker-compose.yml", "vault copy: what swap sync / vault commit update", kind="vault")
+    b += row2(476, 242, 360, "docker-compose.yml.rsenv_original", "backup of the official version")
+    b += row2(476, 292, 360, "docker-compose.yml@@HOST@@rsenv_active", "lock: which host, vault copy hash", kind="warn", size=12)
     b += arrow(324, 110, 456, 110)
     b += pill(390, 88, "rsenv swap in")
     b += arrow(456, 230, 324, 230)
     b += pill(390, 252, "rsenv swap out")
-    b.append(t(440, 356, "Swap out restores the official file; your changes to the dev version stay in the vault.", "note", "middle"))
-    svg("swap-states", 880, 380, "Swap in and swap out",
-        "Swapped out, the project has the official file and the vault holds your dev version. Swap in moves "
-        "the dev version into the project, backs up the official file and writes a host sentinel. Swap out reverses it.", b)
+    b.append(t(440, 406, "Swap out syncs your edits into the vault copy, then restores the official file.", "note", "middle"))
+    svg("swap-states", 880, 430, "Swap in and swap out",
+        "Swapped out, the project has the official file and the vault holds your dev version. Swap in copies "
+        "the dev version into the project, backs up the official file and writes a host lock. Swap sync and "
+        "vault commit copy your edits into the vault copy; swap out syncs, then restores the official file.", b)
 
 
 def env_tree():
@@ -332,40 +334,39 @@ def sops_hash():
 
 def workflow():
     steps = [
-        ("rsenv vault init", "create vault, link via .envrc symlink", "vault", "setup"),
-        ("rsenv env select", "pick environment, export variables", "proj", "setup"),
-        ("rsenv guard add .env", "move secrets to vault (permanent)", "bad", "setup"),
-        ("rsenv swap in", "swap in dev overrides (temporary)", "ok", "session"),
-        ("rsenv sops encrypt", "encrypt vault at rest", "warn", "session"),
-        (None, "… work …", None, None),
-        ("rsenv swap out", "restore originals, no traces", "ok", "session"),
-        ("rsenv sops encrypt", "re-encrypt if changed", "warn", "session"),
+        ("rsenv vault init", "create the vault; .envrc becomes a symlink into it", "vault"),
+        ("rsenv env envrc local.env", "write the merged env vars into .envrc", "proj"),
+        ("rsenv guard add secrets.yaml", "move a secret into the vault for good", "bad"),
+        ("rsenv swap in compose.yml", "your variant in, the original parked in the vault", "ok"),
+        (None, "… work …   rsenv swap sync saves your edits into the vault copy", None),
+        ("rsenv vault commit -a", "sync, encrypt, commit this vault: a checkpoint", "warn"),
+        ("rsenv swap out", "original back; your edits stay in the vault", "ok"),
     ]
     b = []
     x0, y0, dy = 64, 40, 52
     b.append(f'<path class="line" d="M{x0} {y0} V {y0 + dy * (len(steps) - 1)}"/>')
     n = 0
-    for i, (cmd, desc, kind, _) in enumerate(steps):
+    for i, (cmd, desc, kind) in enumerate(steps):
         y = y0 + dy * i
         if cmd is None:
-            b.append(rect(x0 - 40, y - 14, 760, 28, "row", rx=14))
+            b.append(rect(x0 - 40, y - 14, 816, 28, "row", rx=14))
             b.append(t(x0 + 36, y + 5, desc, "note strong"))
             continue
         n += 1
         b.append(f'<circle class="{kind}" cx="{x0}" cy="{y}" r="16"/>')
         b.append(t(x0, y + 5, str(n), f"strong ink-{kind}", "middle"))
         b.append(t(x0 + 36, y + 5, cmd, "mono strong", style="font-size: 14px"))
-        b.append(t(x0 + 260, y + 5, desc, "note"))
+        b.append(t(x0 + 320, y + 5, desc, "note"))
     svg("workflow", 880, y0 + dy * (len(steps) - 1) + 36, "rsenv workflow",
-        "1 rsenv vault init, 2 rsenv env select, 3 rsenv guard add, 4 rsenv swap in, 5 rsenv sops encrypt, "
-        "then work, 6 rsenv swap out, 7 rsenv sops encrypt.", b)
+        "1 rsenv vault init, 2 rsenv env envrc, 3 rsenv guard add, 4 rsenv swap in, then work and swap sync, "
+        "5 rsenv vault commit -a encrypts and commits, 6 rsenv swap out.", b)
 
 
 def backup():
     b = card(24, 24, 520, 300, "vault", "~/.rsenv", "one git repo, covering every vault")
     b.append(t(44, 100, "vaults/myproject-abc123/", "path"))
     rows = [
-        ("envs/local.env", "gitignored", "bad", "ink-muted"),
+        ("envs/local.env", "gitignored", "warn", "ink-muted"),
         ("envs/local.env.a1b2c3d4.enc", "committed", "ok", ""),
         ("guarded/secrets.yaml.b9c0d1e2.enc", "committed", "ok", ""),
         ("swap/docker-compose.yml", "committed", "ok", ""),
@@ -377,17 +378,118 @@ def backup():
         b.append(rect(412, y + 6, 98, 18, k, rx=9))
         b.append(t(461, y + 19, note, f"ink-{k} strong", "middle", "font-size: 11px"))
     b += arrow(544, 174, 700, 174)
-    b += pill(622, 148, "commit --push")
+    b += pill(626, 148, "vault commit --push")
     b.append('<path class="ok" d="M708 150 a 70 14 0 0 1 140 0 v 56 a 70 14 0 0 1 -140 0 z"/>')
     b.append('<path class="ok" d="M708 150 a 70 14 0 0 0 140 0" style="fill: none"/>')
     b.append(t(778, 192, "remote", "strong ink-ok", "middle"))
     b.append(t(778, 210, "your backup", "note", "middle"))
-    b.append(t(44, 352, "Plaintext never leaves the machine: the gitignore keeps it out, the pre-commit hook blocks stale ciphertext.", "note"))
+    b.append(t(44, 352, "Plaintext stays on this machine: .gitignore keeps it out of git, vault commit encrypts first.", "note"))
     svg("backup", 880, 372, "What the vault repo backs up",
         "~/.rsenv is one git repo for all vaults. Ciphertexts, swap files and the encrypted dot.envrc are "
         "committed and pushed to a remote; plaintext env files are gitignored and never committed.", b)
 
 
+def encrypt_commit():
+    """The vault commit pipeline: where encryption happens and what stops plaintext."""
+    steps = [
+        ("sync", "proj", ["swapped-in project copies are copied into", "their vault copies (rsenv swap sync)"],
+         [("thoughts/notes.md", "", "→ swap/thoughts/notes.md")]),
+        ("encrypt", "ok", ["every file matching the patterns: new or changed", "→ sops; unchanged → skipped (hash in the name)"],
+         [("envs/local.env", "", "→ envs/local.env.a1b2c3d4.enc"), ("", "", "old envs/local.env.9f8e7d6c.enc deleted")]),
+        ("stage", "warn", ["git add -A in this vault: .gitignore drops", "every plaintext that matches a pattern"],
+         [("envs/local.env", "ink-muted", "ignored, never staged"), ("envs/local.env.a1b2c3d4.enc", "", "staged")]),
+        ("check", "bad", ["a staged file in envs/, guarded/ or dot.envrc", "that is not .enc → refuse, commit nothing"],
+         [("guarded/token.json", "ink-bad", "no pattern → refused"), ("swap/compose.yml", "", "allowed: swap/ is not checked")]),
+        ("commit", "vault", ["git commit -- <vault>: only this vault,", "message records the project's HEAD"],
+         [("vault(myproject): checkpoint @ a3bddf6", "", "")]),
+    ]
+    b = [t(24, 40, "rsenv vault commit -a", "mono strong", style="font-size: 16px"),
+         t(232, 40, "encrypt_on_commit = true (default); --no-encrypt skips step 2 once", "note")]
+    y0, dy, h = 64, 84, 72
+    for i, (name, kind, desc, ex) in enumerate(steps):
+        y = y0 + dy * i
+        b.append(rect(24, y, 832, h, "row", rx=12))
+        b.append(f'<circle class="{kind}" cx="56" cy="{y + h / 2}" r="17"/>')
+        b.append(t(56, y + h / 2 + 5, str(i + 1), f"strong ink-{kind}", "middle"))
+        b.append(t(88, y + 26, name, f"strong ink-{kind}", style="font-size: 15px"))
+        for j, line in enumerate(desc):
+            b.append(t(88, y + 46 + 16 * j, line, "note"))
+        for j, (fname, cls, note) in enumerate(ex):
+            yy = y + (h / 2 + 5 if len(ex) == 1 else 30 + 22 * j)
+            if fname:
+                b.append(t(430, yy, fname, f"mono {cls}", style="font-size: 12px"))
+            if note:
+                x = 430 + (7.3 * len(fname) + 10 if fname else 0)
+                b.append(t(x, yy, note, "note strong" if cls == "ink-bad" else "note",
+                           style="fill: var(--bad)" if cls == "ink-bad" else ""))
+        if i < len(steps) - 1:
+            b += arrow(56, y + h / 2 + 17, 56, y + dy + h / 2 - 17, cls="line", head="head-muted")
+    yb = y0 + dy * len(steps) + 6
+    b.append(t(24, yb, "With --push the vault repo is pushed after the commit.", "note"))
+    b.append(t(24, yb + 20, "A plain git commit in ~/.rsenv skips steps 1, 2 and 4: only .gitignore and the pre-commit hook guard it.",
+               "note strong ink-bad"))
+    svg("encrypt-commit", 880, yb + 40, "What rsenv vault commit does",
+        "Five steps: 1 sync swapped-in entries into the vault; 2 encrypt every file matching the patterns "
+        "that is new or changed, writing name.hash.enc and deleting the old ciphertext; 3 git add, where "
+        ".gitignore drops matching plaintext; 4 refuse if a non-.enc file in envs, guarded or dot.envrc is "
+        "staged; 5 commit only this vault. A plain git commit skips steps 1, 2 and 4.", b)
+
+
+def gitignore_layers():
+    """How encryption patterns become .gitignore lines, and what git then does with each file."""
+    b = [t(24, 36, "1  patterns (config)", "strong ink-muted"),
+         t(328, 36, "2  .gitignore lines", "strong ink-muted"),
+         t(552, 36, "3  git add in the vault", "strong ink-muted")]
+    # column 1: config
+    b += card(24, 50, 284, 150, "proj", "global config", "rsenv config edit --global")
+    b.append(t(40, 120, "[sops]", "mono", style="font-size: 11px"))
+    b.append(t(40, 140, 'file_extensions_enc = ["env", "envrc"]', "mono", style="font-size: 11px"))
+    b.append(t(40, 160, 'file_names_enc = ["id_rsa"]', "mono", style="font-size: 11px"))
+    b.append(t(40, 186, "lists replace the defaults", "note"))
+    b += card(24, 222, 284, 150, "vault", "vault config", "<vault>/.rsenv.toml")
+    b.append(t(40, 292, "[sops]", "mono", style="font-size: 11px"))
+    b.append(t(40, 312, 'file_extensions_enc = ["yaml"]', "mono", style="font-size: 11px"))
+    b.append(t(40, 332, '"!x" removes x → git un-ignore !*.x', "note"))
+    b.append(t(40, 358, "lists add to the global ones", "note"))
+    # column 2: gitignore files
+    b += card(328, 50, 200, 150, "proj", "~/.rsenv/.gitignore", "every vault")
+    for j, line in enumerate(["*.env", "*.envrc", "id_rsa", "!*.enc"]):
+        b.append(t(344, 126 + 18 * j, line, "mono ink-ok" if line.startswith("!") else "mono", style="font-size: 13px"))
+    b += card(328, 222, 200, 150, "vault", "<vault>/.gitignore", "this vault only")
+    b.append(t(344, 300, "*.yaml", "mono", style="font-size: 13px"))
+    b.append(t(344, 352, "git stacks both files", "note"))
+    b += arrow(308, 125, 328, 125, cls="line", head="head-muted")
+    b += arrow(308, 297, 328, 297, cls="line", head="head-muted")
+    # column 3: verdicts
+    b += card(552, 50, 304, 322, "row", "vaults/myproject-…/", None)
+    rows = [
+        ("dot.envrc", "ignored", "warn"),
+        ("dot.envrc.3c4d5e6f.enc", "committed", "ok"),
+        ("envs/local.env", "ignored", "warn"),
+        ("envs/local.env.a1b2c3d4.enc", "committed", "ok"),
+        ("guarded/secrets.yaml", "ignored", "warn"),
+        ("guarded/secrets.yaml.9f8e….enc", "committed", "ok"),
+        ("guarded/token.json", "PLAINTEXT", "bad"),
+        ("swap/compose.yml", "committed", "row"),
+    ]
+    for i, (n, verdict, k) in enumerate(rows):
+        y = 94 + 34 * i
+        b.append(t(566, y + 18, n, "mono", style="font-size: 11px"))
+        b.append(rect(778, y + 5, 66, 18, k, rx=9))
+        b.append(t(811, y + 18, verdict, f"ink-{'muted' if k == 'row' else k} strong", "middle", "font-size: 10px"))
+    b += arrow(528, 125, 552, 125, cls="line", head="head-muted")
+    b += arrow(528, 297, 552, 297, cls="line", head="head-muted")
+    b.append(t(24, 400, "A name that matches a pattern is ignored as plaintext AND encrypted, so only its .enc reaches git.", "note strong"))
+    b.append(t(24, 420, "Any other name is committed as it is: guarded/token.json has no pattern, so vault commit refuses it (envs/, guarded/ and", "note ink-bad"))
+    b.append(t(24, 438, "dot.envrc only). swap/ files are committed as they are by design; give a secret there a pattern too.", "note ink-bad"))
+    svg("gitignore-layers", 880, 458, "How patterns become .gitignore lines",
+        "The global config lists env, envrc and id_rsa; the vault config adds yaml. rsenv writes them into "
+        "~/.rsenv/.gitignore and the vault's .gitignore, plus an un-ignore for .enc. In the vault, plaintext "
+        "dot.envrc, local.env and secrets.yaml are ignored and their ciphertexts committed; token.json matches "
+        "no pattern and would be committed as plaintext; swap/compose.yml is committed as is.", b)
+
+
 if __name__ == "__main__":
-    for f in (vault_link, vault_concept, swap_states, env_tree, env_merge, guard, sops_hash, workflow, backup):
+    for f in (vault_link, vault_concept, swap_states, env_tree, env_merge, guard, sops_hash, workflow, backup,
+              encrypt_commit, gitignore_layers):
         f()

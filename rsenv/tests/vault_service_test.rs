@@ -485,7 +485,7 @@ fn given_guarded_file_with_ciphertext_when_guard_delete_then_vault_copy_cipherte
 
     // Act
     let deleted = service
-        .guard_delete(&project_dir, &[secret.clone()])
+        .guard_delete(&project_dir, std::slice::from_ref(&secret))
         .unwrap();
 
     // Assert: no trace left on either side
@@ -515,7 +515,7 @@ fn given_guarded_file_whose_link_was_removed_when_guard_delete_then_vault_copy_r
 
     // Act
     service
-        .guard_delete(&project_dir, &[secret.clone()])
+        .guard_delete(&project_dir, std::slice::from_ref(&secret))
         .unwrap();
 
     // Assert
@@ -542,7 +542,7 @@ fn given_only_ciphertext_behind_dangling_link_when_guard_delete_then_both_remove
 
     // Act
     service
-        .guard_delete(&project_dir, &[secret.clone()])
+        .guard_delete(&project_dir, std::slice::from_ref(&secret))
         .unwrap();
 
     // Assert
@@ -567,7 +567,7 @@ fn given_guarded_dotfile_when_guard_delete_then_neutralized_vault_copy_removed()
 
     // Act
     service
-        .guard_delete(&project_dir, &[pypirc.clone()])
+        .guard_delete(&project_dir, std::slice::from_ref(&pypirc))
         .unwrap();
 
     // Assert
@@ -589,7 +589,7 @@ fn given_unguarded_regular_file_when_guard_delete_then_refused_as_not_managed() 
     service.init(&project_dir, false).unwrap();
 
     // Act
-    let result = service.guard_delete(&project_dir, &[plain.clone()]);
+    let result = service.guard_delete(&project_dir, std::slice::from_ref(&plain));
 
     // Assert
     match result {
@@ -623,7 +623,7 @@ fn given_regular_file_shadowing_vault_entry_when_guard_delete_then_refused_and_b
     std::fs::write(&secret, "new local file\n").unwrap();
 
     // Act
-    let result = service.guard_delete(&project_dir, &[secret.clone()]);
+    let result = service.guard_delete(&project_dir, std::slice::from_ref(&secret));
 
     // Assert
     match result {

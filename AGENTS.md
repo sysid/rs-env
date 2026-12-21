@@ -27,12 +27,14 @@ Rust CLI that unifies hierarchical env-var management, file guarding (symlink-to
 ## Gitignore tiers
 - `<base_dir>/.gitignore` holds the global SOPS patterns; `<vault>/.gitignore` holds ONLY the vault `.rsenv.toml`'s own items (no defaults, no global copies), and git stacks the two. Vault `!x` MUST become a git un-ignore `!*.x`: omitting it would not lift the parent rule. Keep tier 2 a pure function of the vault file, so a global config change never fans out to every vault.
 - Local config is read ONLY from a discovered vault, never from the cwd: `sops --dir X` must not change behaviour depending on where it runs.
+- Both tiers are built from config FILES only (`Settings::load_global_only` plus the vault file), never from `RSENV__*` env overrides: an env override changes what is encrypted, not what is ignored.
 - A plain `--dir` repo (outside `<base_dir>`) has no parent `.gitignore`, so it gets ALL global patterns. `sops encrypt --dir` syncs it first only if an rsenv-managed section already exists (opt-in); never create or touch a foreign `.gitignore` otherwise.
 
 ## Gotchas
 - Dotfiles inside the vault are renamed on entry: `.envrc → dot.envrc`, `.gitignore → dot.gitignore`. Code that walks the vault or constructs vault paths must use the renamed form.
-- Swap sentinel filenames embed the current hostname: `<file>@@<hostname>@@rsenv_active` (note the `@@` separators, and that `<file>` is the NEUTRALIZED name, e.g. `dot.claude`). Tests that fabricate swap state must compute the same hostname.
-- A sentinel's *contents* are neutralized; a `*.rsenv_original` backup's contents are NOT. Anything mapping vault paths back to project paths must use `restore_path` and only in that direction — `neutralize_name` is not injective (`.foo` and a literal `dot.foo` both map to `dot.foo`).
+- Swap lock (sentinel) filenames embed the current hostname: `<file>@@<hostname>@@rsenv_active` (note the `@@` separators, and that `<file>` is the NEUTRALIZED name, e.g. `dot.claude`). The file is a small `SwapLock` (format version + `tree_hash` of the vault copy), never a content copy. Every lock-named entry outside a locked vault copy counts as a lock: one that does not parse (merge conflict, rsenv 7 content-copy sentinel, a payload file of that name) is an error, never "not swapped in". Tests that fabricate swap state must compute the same hostname and write `SwapLock::render()`.
+- Swap-in COPIES: the vault copy stays in place while swapped in and is what the vault repo commits; `swap sync`, `swap out` and `vault commit` mirror the project back into it and refuse when its hash no longer matches the lock. Walkers over `swap/` must not descend into a locked vault copy and must skip `*@@rsenv_sync_new` / `*@@rsenv_sync_old`. Nested entries are never swapped in together, and every command that writes into `swap/` (`init`, `delete`) must call `refuse_nested`: inside a swapped-in entry the vault path is content of its locked copy. `swap out` renames the project copy to `<name>.rsenv_removing` before deleting it, so a failed delete can never leave a partial tree that the just-re-recorded lock accepts.
+- A vault copy's *contents* are neutralized; a `*.rsenv_original` backup's contents are NOT. Anything mapping vault paths back to project paths must use `restore_path` and only in that direction — `neutralize_name` is not injective (`.foo` and a literal `dot.foo` both map to `dot.foo`).
 - Encrypted files are content-addressed: `<name>.<sha256-prefix>.enc`. Re-encryption produces a NEW filename; the old one becomes stale and must be removed.
 - `swap_in`/`swap_out` bump the vault `dot.envrc`'s **mtime** on purpose (`SwapService::notify_direnv`) — that is the only way a swap in one shell refreshes `RSENV_SWAPPED` in another. Never write its *bytes*: the content hash is baked into the `.enc` filename and into `direnv allow`.
 - The `target/` directory under `rsenv/` is the only build output; nothing is generated at repo root.
@@ -40,10 +42,11 @@ Rust CLI that unifies hierarchical env-var management, file guarding (symlink-to
 ## Domain glossary
 - **Vault** — sentinel-identified directory outside the project (default `~/.rsenv/vaults/<name>-<id>/`) that holds env files, guarded secrets, and swap state.
 - **Guard** — permanently move a file into the vault and leave a symlink in the project (reversible only via `guard restore`; `guard delete` destroys vault copy and link).
-- **Swap** — temporarily replace a project file with a vault copy; the original is backed up to `vault/swap/<rel>.rsenv_original`.
+- **Swap** — temporarily replace a project file with a copy of its vault version; the original is backed up to `vault/swap/<rel>.rsenv_original`, edits flow back via `swap sync`.
 - **Stale** (SOPS) — the plaintext's current SHA-256 no longer matches the hash baked into the encrypted filename.
 
 ## When in doubt
 - `README.md` has the conceptual diagrams for vault / swap / guard / SOPS.
+- The SVGs in `doc/diagrams/` are generated: edit `doc/diagrams/build.py` and run it, never the SVGs. The wiki embeds them via `raw.githubusercontent.com/.../main/`, so a new diagram shows there only after merge.
 - `CLAUDE.md` carries the project-specific style and TDD rules and points at the Rust styleguide.
 - Feature-level documentation lives in the GitHub wiki (`rs-env.wiki`).

@@ -61,8 +61,8 @@
   <rect class="vault" x="536" y="24" width="320" height="236" rx="14"/>
   <text class="title ink-vault" x="556" y="56" text-anchor="start">Vault root</text>
   <text class="path" x="556" y="76" text-anchor="start">~/.rsenv/vaults/myproject-a1b2c3d4/</text>
-  <rect x="765.0" y="40" width="75.0" height="22" rx="11" style="fill: var(--vault)"/>
-  <text class="strong" x="802.5" y="55" text-anchor="middle" style="font-size: 11px; fill: var(--bg)">not in git</text>
+  <rect x="705.6" y="40" width="134.39999999999998" height="22" rx="11" style="fill: var(--vault)"/>
+  <text class="strong" x="772.8" y="55" text-anchor="middle" style="font-size: 11px; fill: var(--bg)">outside the project</text>
   <rect class="row" x="556" y="80" width="280" height="160" rx="10"/>
   <text class="mono strong" x="572" y="104" text-anchor="start" style="font-size: 14px">dot.envrc</text>
   <text class="mono ink-muted" x="572" y="130" text-anchor="start" style="font-size: 12px"># rsenv section (managed)</text>

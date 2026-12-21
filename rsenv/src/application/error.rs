@@ -24,19 +24,25 @@ pub enum ApplicationError {
     GitFailed { command: String, stderr: String },
 
     #[error(
+        "{0}: the vault copy changed since the last sync (edited, pulled, or re-encrypted \
+         outside `rsenv vault commit`), so syncing would overwrite that change.\n\
+         Compare with `rsenv swap diff`; `rsenv swap sync --force` makes the project \
+         content win."
+    )]
+    SyncConflict(PathBuf),
+
+    #[error(
+        "vault {0} is not inside a git repository, so it has no history.\n\
+         Make the base dir a git repo and commit with `rsenv vault commit`."
+    )]
+    VaultNotVersioned(PathBuf),
+
+    #[error(
         "refusing to commit unencrypted vault secrets:\n  {}\n\
          Encrypt them (`rsenv sops encrypt`) or add them to the vault repo's .gitignore.",
         paths.join("\n  ")
     )]
     UnencryptedVaultSecrets { paths: Vec<String> },
-
-    #[error(
-        "refusing to commit while the project is swapped in:\n  {}\n\
-         The vault holds frozen sentinels for these paths, so this commit would record \
-         stale content. Run `rsenv swap out` first.",
-        paths.join("\n  ")
-    )]
-    ProjectSwappedIn { paths: Vec<String> },
 
     /// A delete named paths it may not touch. Validation is all-or-nothing, so nothing
     /// was deleted, and every offending path is reported at once.
