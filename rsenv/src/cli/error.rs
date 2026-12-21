@@ -72,9 +72,9 @@ impl CliError {
                         crate::exitcode::NOPERM
                     }
                 }
-                InfraError::Application(ApplicationError::WorktreeRefused { .. }) => {
-                    crate::exitcode::NOPERM
-                }
+                InfraError::Application(
+                    ApplicationError::WorktreeRefused { .. } | ApplicationError::SyncConflict(_),
+                ) => crate::exitcode::NOPERM,
                 InfraError::Application(_) => crate::exitcode::SOFTWARE,
             },
         }
@@ -119,6 +119,15 @@ mod tests {
             },
         ]);
         assert_eq!(err.exit_code(), crate::exitcode::NOINPUT);
+    }
+
+    #[test]
+    fn given_sync_conflict_when_exit_code_then_noperm() {
+        // A refusal to overwrite vault-side changes, not an operation that broke.
+        let err = CliError::Infra(InfraError::Application(ApplicationError::SyncConflict(
+            PathBuf::from("thoughts"),
+        )));
+        assert_eq!(err.exit_code(), crate::exitcode::NOPERM);
     }
 
     #[test]

@@ -33,9 +33,11 @@ TERMS
   leaf           An env file that no other env file names as parent: the one you build.
   guard          Move a file into <vault>/guarded/ for good and leave a symlink in its
                  place. For secrets the project needs on disk but must never commit.
-  swap           Temporarily replace a project file or directory with a variant kept in
-                 <vault>/swap/ (e.g. a dev-only config), and later put the original
-                 back. Swapped-in state is per host: one host at a time.
+  swap           Temporarily replace a project file or directory with a copy of a variant
+                 kept in <vault>/swap/ (e.g. a dev-only config), and later put the
+                 original back. Edits flow back into the vault copy on `swap sync`,
+                 `swap out` and `vault commit`. Swapped-in state is per host: one host
+                 at a time.
   linked worktree
                  A checkout made by `git worktree add`. The vault belongs to the main
                  checkout; a worktree borrows main's files through symlinks
@@ -431,19 +433,23 @@ pub enum SwapCommands {
     /// Put the vault variants of files in place, backing up the originals
     ///
     /// For each path the original (if any) is moved to <vault>/swap/<path>.rsenv_original
-    /// and the variant from <vault>/swap/<path> takes its place. A sentinel records that
-    /// this host has it swapped in; a path swapped in on another host is refused.
-    /// Repeating on the same host is a no-op. Paths are relative to the project.
+    /// and a copy of the variant from <vault>/swap/<path> takes its place; the vault copy
+    /// stays. A lock <path>@@<host>@@rsenv_active records that this host has it swapped
+    /// in; a path swapped in on another host, or nested with a swapped-in entry, is
+    /// refused. Repeating on the same host is a no-op. Paths are relative to the project.
     #[command(verbatim_doc_comment)]
     In {
         /// Project paths (files or directories) previously set up with `swap init`
         files: Vec<PathBuf>,
     },
 
-    /// Move edited variants back into the vault and restore the originals
+    /// Sync edited variants into the vault and restore the originals
     ///
-    /// Without paths: every swapped-in entry of the project. With --global: every vault
-    /// under <base_dir>/vaults (or --vault-base). Paths are relative to the project.
+    /// Refused per entry, like `swap sync`, when its vault copy changed since the last
+    /// sync. Without paths: every swapped-in entry of the project. With --global: every
+    /// vault under <base_dir>/vaults (or --vault-base), this host's entries only; a
+    /// failing vault stays swapped in, the rest proceed, and the exit code is non-zero.
+    /// Paths are relative to the project.
     #[command(verbatim_doc_comment)]
     Out {
         /// Project paths to swap out (default: all of the project's entries)

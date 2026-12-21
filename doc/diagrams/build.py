@@ -196,26 +196,28 @@ def vault_concept():
 
 
 def swap_states():
-    b = card(24, 24, 300, 300, "proj", "Swapped out", "normal state")
+    b = card(24, 24, 300, 350, "proj", "Swapped out", "normal state")
     b.append(t(44, 100, "project/", "path"))
     b += row2(44, 108, 260, "docker-compose.yml", "official version")
     b.append(t(44, 184, "vault/swap/", "path"))
     b += row2(44, 192, 260, "docker-compose.yml", "your dev version", kind="vault")
-    b.append(t(44, 290, "git sees the official file", "note"))
-    b += card(456, 24, 400, 300, "ok", "Swapped in", "working")
+    b.append(t(44, 340, "git sees the official file", "note"))
+    b += card(456, 24, 400, 350, "ok", "Swapped in", "working")
     b.append(t(476, 100, "project/", "path"))
-    b += row2(476, 108, 360, "docker-compose.yml", "your dev version, moved here", kind="vault")
+    b += row2(476, 108, 360, "docker-compose.yml", "a copy of your dev version, edited here", kind="vault")
     b.append(t(476, 184, "vault/swap/", "path"))
-    b += row2(476, 192, 360, "docker-compose.yml.rsenv_original", "backup of the official version")
-    b += row2(476, 242, 360, "docker-compose.yml@@HOST@@rsenv_active", "sentinel: which host swapped in", kind="warn", size=12)
+    b += row2(476, 192, 360, "docker-compose.yml", "vault copy: what swap sync / vault commit update", kind="vault")
+    b += row2(476, 242, 360, "docker-compose.yml.rsenv_original", "backup of the official version")
+    b += row2(476, 292, 360, "docker-compose.yml@@HOST@@rsenv_active", "lock: which host, vault copy hash", kind="warn", size=12)
     b += arrow(324, 110, 456, 110)
     b += pill(390, 88, "rsenv swap in")
     b += arrow(456, 230, 324, 230)
     b += pill(390, 252, "rsenv swap out")
-    b.append(t(440, 356, "Swap out restores the official file; your changes to the dev version stay in the vault.", "note", "middle"))
-    svg("swap-states", 880, 380, "Swap in and swap out",
-        "Swapped out, the project has the official file and the vault holds your dev version. Swap in moves "
-        "the dev version into the project, backs up the official file and writes a host sentinel. Swap out reverses it.", b)
+    b.append(t(440, 406, "Swap out syncs your edits into the vault copy, then restores the official file.", "note", "middle"))
+    svg("swap-states", 880, 430, "Swap in and swap out",
+        "Swapped out, the project has the official file and the vault holds your dev version. Swap in copies "
+        "the dev version into the project, backs up the official file and writes a host lock. Swap sync and "
+        "vault commit copy your edits into the vault copy; swap out syncs, then restores the official file.", b)
 
 
 def env_tree():

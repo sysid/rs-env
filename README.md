@@ -45,9 +45,10 @@ Git sees a symlink, never the secret.
 
 ![Swap in and swap out](doc/diagrams/swap-states.svg)
 
-`swap in` puts your vault variant in place and parks the original; `swap out` saves your edits
-back to the vault and restores the original, so `git status` stays clean. `swap diff` shows what
-you changed meanwhile.
+`swap in` puts a copy of your vault variant in place and parks the original; `swap out` saves
+your edits back to the vault and restores the original, so `git status` stays clean. `swap sync`
+saves your edits without swapping out, `swap diff` shows what you changed meanwhile, and
+`swap log` shows the variant's history in the vault repo.
 
 ### Encrypt and back up
 
@@ -59,8 +60,8 @@ which ciphertexts are stale, without needing your key:
 All vaults live in one git repo (`~/.rsenv`):
 
 ```bash
-rsenv swap out              # the vault must hold your latest edits
-rsenv vault commit -a       # encrypt, then commit this project's vault
+rsenv vault commit -a       # sync swapped-in files, encrypt, commit this project's vault
+rsenv vault commit --global -a   # every vault, one commit each
 ```
 
 ### Git worktrees
