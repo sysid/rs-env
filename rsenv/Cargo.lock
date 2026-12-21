@@ -2477,7 +2477,7 @@ dependencies = [
 
 [[package]]
 name = "rsenv"
-version = "8.0.0"
+version = "8.0.1"
 dependencies = [
  "chrono",
  "clap",
