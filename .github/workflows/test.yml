@@ -1,0 +1,40 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # Same entry point as locally: make test (single-threaded, --locked). The release-target
+    # tests (make test-release) need bats and bump-my-version and stay local.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rsenv
+          key: ${{ matrix.runner }}
+      - name: make test
+        run: make test
+      # Lints are platform-independent, so one runner suffices.
+      # ponytail: stable is unpinned, so a new clippy lint can fail CI without a code change.
+      # Pin the toolchain (rust-toolchain.toml) if that becomes noise.
+      - name: Format and clippy
+        if: matrix.runner == 'ubuntu-24.04'
+        working-directory: rsenv
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings

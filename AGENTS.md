@@ -7,6 +7,7 @@ Rust CLI that unifies hierarchical env-var management, file guarding (symlink-to
 
 ## Commands
 - Tests (mandatory flag): `cd rsenv && cargo test -- --test-threads=1`. Single test: append the test name before `--`.
+- CI (`.github/workflows/test.yml`) runs `make test` on Linux and macOS, plus `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`; keep both clean. `make test-release` is not run in CI.
 - Verbose tests with logs: `make test-verbose` (sets `RUST_LOG=DEBUG --nocapture`).
 - Lint pipeline (auto-fixes): `make lint` runs `cargo clippy --fix` then `cargo fix --tests`. Use `make check` for a no-codegen compile check.
 - Release (maintainer only, never run unasked: it pushes, tags and publishes): `make bump-{patch,minor,major}` releases directly as latest. Opt-in release candidate: `make rc-{patch,minor,major}` (`7.1.1 → 7.1.2-rc.1`), `make bump-rc` (`→ -rc.2`), `make release` (`→ 7.1.2`). Each calls `bump-my-version`, which rewrites `VERSION`, `.bumpversion.toml`, `rsenv/Cargo.toml` and the `rsenv` entry in `rsenv/Cargo.lock` in one commit and creates the tag. A version is an RC exactly when it contains `-`: its GitHub release is a pre-release, which `homebrew.yml` skips, and `make upload` refuses it (crates.io versions are permanent). Try an RC with `cargo install --git https://github.com/sysid/rs-env --tag v<rc> rsenv`. Tests: `make test-release`.
