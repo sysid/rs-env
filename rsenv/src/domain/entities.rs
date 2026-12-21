@@ -162,8 +162,7 @@ fn strip_trailing_comment(s: &str) -> &str {
 /// Strip surrounding quotes (single or double) from a value.
 fn strip_quotes(s: &str) -> String {
     let s = s.trim();
-    if ((s.starts_with('"') && s.ends_with('"'))
-        || (s.starts_with('\'') && s.ends_with('\'')))
+    if ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
         && s.len() >= 2
     {
         return s[1..s.len() - 1].to_string();

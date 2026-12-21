@@ -76,7 +76,7 @@ fn given_file_with_vault_override_when_swap_in_then_replaces_project_file() {
 
     // Act
     let swapped = service
-        .swap_in(&project_dir, &[project_file.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     // Assert
@@ -151,7 +151,7 @@ fn given_already_swapped_file_when_swap_in_then_succeeds_idempotently() {
 
     // Act - swap in twice
     service
-        .swap_in(&project_dir, &[project_file.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
     let result = service.swap_in(&project_dir, &[project_file]);
 
@@ -221,12 +221,12 @@ fn given_swapped_file_when_swap_out_then_restores_original() {
 
     // Swap in first
     service
-        .swap_in(&project_dir, &[project_file.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     // Act - swap out
     let swapped = service
-        .swap_out(&project_dir, &[project_file.clone()])
+        .swap_out(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     // Assert
@@ -275,7 +275,7 @@ fn given_modified_file_when_swap_out_then_modifications_captured_in_vault() {
 
     // Swap in first
     service
-        .swap_in(&project_dir, &[project_file.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     // MODIFY the swapped-in file (this should be captured on swap-out!)
@@ -283,7 +283,7 @@ fn given_modified_file_when_swap_out_then_modifications_captured_in_vault() {
 
     // Act - swap out
     service
-        .swap_out(&project_dir, &[project_file.clone()])
+        .swap_out(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     // Assert - vault file should have MODIFIED content (captured changes!)
@@ -348,7 +348,7 @@ fn given_project_file_without_vault_when_swap_init_then_moves_to_vault() {
 
     // Act - initialize (move project to vault)
     let initialized = service
-        .swap_init(&project_dir, &[project_file.clone()])
+        .swap_init(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     // Assert
@@ -442,7 +442,7 @@ fn given_sentinel_in_vault_when_status_then_shows_swapped_in() {
     let project_file = project_dir.join("config.yml");
     std::fs::write(&project_file, "original").unwrap();
     service
-        .swap_in(&project_dir, &[project_file.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     // Verify sentinel is in vault (not project)
@@ -552,7 +552,7 @@ fn given_nested_path_when_swap_in_then_sentinel_preserves_structure() {
 
     // Act
     let swapped = service
-        .swap_in(&project_dir, &[project_file.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     // Assert
@@ -605,7 +605,7 @@ fn given_directory_in_vault_when_swap_in_then_swaps_entire_directory() {
 
     // Act
     let swapped = service
-        .swap_in(&project_dir, &[project_subdir.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_subdir))
         .unwrap();
 
     // Assert
@@ -692,7 +692,7 @@ fn given_directory_swapped_in_when_swap_out_then_restores_original() {
 
     // First swap in
     service
-        .swap_in(&project_dir, &[project_subdir.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_subdir))
         .unwrap();
 
     // Verify swapped in state - check sentinel exists
@@ -701,7 +701,7 @@ fn given_directory_swapped_in_when_swap_out_then_restores_original() {
 
     // Act: swap out
     let swapped = service
-        .swap_out(&project_dir, &[project_subdir.clone()])
+        .swap_out(&project_dir, std::slice::from_ref(&project_subdir))
         .unwrap();
 
     // Assert
@@ -767,7 +767,7 @@ fn given_directory_swapped_in_when_status_then_shows_swapped_in() {
 
     // Swap in the directory
     service
-        .swap_in(&project_dir, &[project_subdir.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_subdir))
         .unwrap();
 
     // Act: check status
@@ -813,7 +813,7 @@ fn given_swap_in_when_successful_then_dot_envrc_is_untouched() {
 
     // Act
     service
-        .swap_in(&project_dir, &[project_file.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     // Assert
@@ -846,10 +846,10 @@ fn given_full_swap_cycle_when_complete_then_dot_envrc_is_untouched() {
 
     // Act - full in/out cycle
     service
-        .swap_in(&project_dir, &[project_file.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
     service
-        .swap_out(&project_dir, &[project_file.clone()])
+        .swap_out(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     // Assert
@@ -883,11 +883,17 @@ fn given_partial_swap_out_when_files_remain_then_dot_envrc_is_untouched() {
     let vault_service = Arc::new(VaultService::new(fs.clone(), settings.clone()));
     let service = SwapService::new(fs, vault_service, settings);
 
-    service.swap_in(&project_dir, &[file1.clone()]).unwrap();
-    service.swap_in(&project_dir, &[file2.clone()]).unwrap();
+    service
+        .swap_in(&project_dir, std::slice::from_ref(&file1))
+        .unwrap();
+    service
+        .swap_in(&project_dir, std::slice::from_ref(&file2))
+        .unwrap();
 
     // Act - swap out only one; the other stays swapped in
-    service.swap_out(&project_dir, &[file1.clone()]).unwrap();
+    service
+        .swap_out(&project_dir, std::slice::from_ref(&file1))
+        .unwrap();
 
     // Assert
     let after = std::fs::read(&dot_envrc).unwrap();
@@ -916,7 +922,7 @@ fn given_swap_cycle_when_complete_then_no_swapped_marker_is_written() {
 
     // Act
     service
-        .swap_in(&project_dir, &[project_file.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     // Assert - the legacy hardcoded marker must never reappear
@@ -997,7 +1003,7 @@ fn given_swapped_in_file_when_swap_out_then_dot_envrc_mtime_is_bumped() {
     let vault_service = Arc::new(VaultService::new(fs.clone(), settings.clone()));
     let service = SwapService::new(fs, vault_service, settings);
     service
-        .swap_in(&project_dir, &[project_file.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     let dot_envrc = vault_path.join("dot.envrc");
@@ -1107,7 +1113,7 @@ fn given_swap_cycle_when_complete_then_dot_envrc_mtime_moves_but_bytes_do_not() 
 
     // Act
     service
-        .swap_in(&project_dir, &[project_file.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
     service.swap_out(&project_dir, &[project_file]).unwrap();
 
@@ -1142,7 +1148,7 @@ fn given_directory_with_gitignore_when_swap_init_then_gitignore_neutralized() {
 
     // Act - init (move project dir to vault)
     service
-        .swap_init(&project_dir, &[project_subdir.clone()])
+        .swap_init(&project_dir, std::slice::from_ref(&project_subdir))
         .unwrap();
 
     // Assert - .gitignore should be neutralized in vault
@@ -1191,7 +1197,7 @@ fn given_directory_with_nested_gitignore_when_swap_out_then_gitignore_neutralize
 
     // Swap in
     service
-        .swap_in(&project_dir, &[project_subdir.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_subdir))
         .unwrap();
 
     // Add .gitignore files while swapped in (simulating user adding them)
@@ -1200,7 +1206,7 @@ fn given_directory_with_nested_gitignore_when_swap_out_then_gitignore_neutralize
 
     // Act - swap out (should neutralize .gitignore in vault)
     service
-        .swap_out(&project_dir, &[project_subdir.clone()])
+        .swap_out(&project_dir, std::slice::from_ref(&project_subdir))
         .unwrap();
 
     // Assert - .gitignore should be neutralized in vault
@@ -1252,7 +1258,7 @@ fn given_neutralized_gitignore_in_vault_when_swap_in_then_gitignore_restored() {
 
     // Act - swap in (should restore .gitignore)
     service
-        .swap_in(&project_dir, &[project_subdir.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_subdir))
         .unwrap();
 
     // Assert - .gitignore should be restored in project
@@ -1287,7 +1293,7 @@ fn given_standalone_gitignore_when_swap_init_then_neutralized() {
 
     // Act - init standalone .gitignore
     service
-        .swap_init(&project_dir, &[project_gitignore.clone()])
+        .swap_init(&project_dir, std::slice::from_ref(&project_gitignore))
         .unwrap();
 
     // Assert - should be neutralized in vault
@@ -1325,7 +1331,7 @@ fn given_standalone_neutralized_gitignore_when_swap_in_then_gitignore_restored()
     let service = SwapService::new(fs, vault_service, settings);
 
     // Act - swap in standalone .gitignore (neutralized form)
-    let result = service.swap_in(&project_dir, &[project_gitignore.clone()]);
+    let result = service.swap_in(&project_dir, std::slice::from_ref(&project_gitignore));
 
     // Assert - should succeed and .gitignore should exist in project with vault content
     assert!(result.is_ok(), "swap_in should succeed: {:?}", result.err());
@@ -1362,7 +1368,7 @@ fn given_bare_gitignore_in_vault_when_swap_in_then_rejects_with_error() {
     let service = SwapService::new(fs, vault_service, settings);
 
     // Act - swap in should be rejected
-    let result = service.swap_in(&project_dir, &[project_file.clone()]);
+    let result = service.swap_in(&project_dir, std::slice::from_ref(&project_file));
 
     // Assert - should fail with informative error
     assert!(result.is_err(), "swap_in should reject bare .gitignore");
@@ -1396,7 +1402,7 @@ fn given_bare_gitignore_in_vault_dir_when_swap_in_then_rejects_with_error() {
     let service = SwapService::new(fs, vault_service, settings);
 
     // Act - swap in should be rejected
-    let result = service.swap_in(&project_dir, &[project_subdir.clone()]);
+    let result = service.swap_in(&project_dir, std::slice::from_ref(&project_subdir));
 
     // Assert - should fail with informative error
     assert!(
@@ -1429,7 +1435,7 @@ fn given_gitignore_full_cycle_when_swap_in_out_then_content_preserved() {
 
     // Step 1: Init (moves to vault, neutralizes .gitignore)
     service
-        .swap_init(&project_dir, &[project_subdir.clone()])
+        .swap_init(&project_dir, std::slice::from_ref(&project_subdir))
         .unwrap();
 
     let swap_dir = vault_path.join("swap/myconfig");
@@ -1440,7 +1446,7 @@ fn given_gitignore_full_cycle_when_swap_in_out_then_content_preserved() {
 
     // Step 2: Swap in (restores .gitignore to project)
     service
-        .swap_in(&project_dir, &[project_subdir.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_subdir))
         .unwrap();
 
     assert!(
@@ -1458,7 +1464,7 @@ fn given_gitignore_full_cycle_when_swap_in_out_then_content_preserved() {
 
     // Step 4: Swap out (neutralizes modified .gitignore back to vault)
     service
-        .swap_out(&project_dir, &[project_subdir.clone()])
+        .swap_out(&project_dir, std::slice::from_ref(&project_subdir))
         .unwrap();
 
     assert!(
@@ -1492,7 +1498,7 @@ fn given_standalone_gitignore_full_cycle_when_init_swap_in_swap_out_then_works()
 
     // Step 1: Init (moves standalone .gitignore to vault, neutralizes it)
     service
-        .swap_init(&project_dir, &[project_gitignore.clone()])
+        .swap_init(&project_dir, std::slice::from_ref(&project_gitignore))
         .unwrap();
 
     let swap_dir = vault_path.join("swap/subdir");
@@ -1511,7 +1517,7 @@ fn given_standalone_gitignore_full_cycle_when_init_swap_in_swap_out_then_works()
 
     // Step 2: Swap in (finds neutralized form and restores .gitignore to project)
     service
-        .swap_in(&project_dir, &[project_gitignore.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_gitignore))
         .unwrap();
 
     assert!(
@@ -1529,7 +1535,7 @@ fn given_standalone_gitignore_full_cycle_when_init_swap_in_swap_out_then_works()
 
     // Step 4: Swap out (moves modified .gitignore back to vault, neutralizes it)
     service
-        .swap_out(&project_dir, &[project_gitignore.clone()])
+        .swap_out(&project_dir, std::slice::from_ref(&project_gitignore))
         .unwrap();
 
     assert!(
@@ -1578,7 +1584,7 @@ fn given_swapped_out_file_when_delete_then_removes_vault_artifacts() {
 
     // Act
     let deleted = service
-        .delete(&project_dir, &[project_file.clone()])
+        .delete(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     // Assert
@@ -1607,13 +1613,13 @@ fn given_swapped_in_file_when_delete_then_original_restored_and_vault_cleared() 
     let service = SwapService::new(fs, vault_service, settings);
 
     service
-        .swap_in(&project_dir, &[project_file.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
     std::fs::write(&project_file, "override, edited while swapped in\n").unwrap();
 
     // Act
     let deleted = service
-        .delete(&project_dir, &[project_file.clone()])
+        .delete(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     // Assert: project is back to its pre-swap state, the vault holds nothing for it
@@ -1654,13 +1660,13 @@ fn given_swapped_in_file_without_original_when_delete_then_project_path_absent()
     let vault_service = Arc::new(VaultService::new(fs.clone(), settings.clone()));
     let service = SwapService::new(fs, vault_service, settings);
     service
-        .swap_in(&project_dir, &[project_file.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
     assert!(project_file.exists());
 
     // Act
     service
-        .delete(&project_dir, &[project_file.clone()])
+        .delete(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     // Assert
@@ -1686,12 +1692,12 @@ fn given_swapped_in_dotfile_dir_when_delete_then_original_restored_under_real_na
     let vault_service = Arc::new(VaultService::new(fs.clone(), settings.clone()));
     let service = SwapService::new(fs, vault_service, settings);
     service
-        .swap_in(&project_dir, &[project_github.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_github))
         .unwrap();
 
     // Act
     service
-        .delete(&project_dir, &[project_github.clone()])
+        .delete(&project_dir, std::slice::from_ref(&project_github))
         .unwrap();
 
     // Assert
@@ -1967,7 +1973,7 @@ fn given_directory_in_vault_when_delete_then_removes_entire_directory() {
 
     // Act
     let deleted = service
-        .delete(&project_dir, &[project_subdir.clone()])
+        .delete(&project_dir, std::slice::from_ref(&project_subdir))
         .unwrap();
 
     // Assert
@@ -2000,7 +2006,7 @@ fn given_dotfile_path_when_delete_then_removes_neutralized_vault_artifact() {
 
     // Act
     let deleted = service
-        .delete(&project_dir, &[project_file.clone()])
+        .delete(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     // Assert
@@ -2438,7 +2444,7 @@ fn given_dotfile_swapped_in_when_swap_out_vault_then_restores_correctly() {
 
     // Swap in via explicit path
     service
-        .swap_in(&project_dir, &[project_file.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     // Verify swap in worked
@@ -2805,7 +2811,7 @@ fn given_dotfile_path_when_swap_init_then_creates_neutralized_vault_path() {
 
     // Act
     let initialized = service
-        .swap_init(&project_dir, &[project_file.clone()])
+        .swap_init(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     // Assert
@@ -2853,7 +2859,7 @@ fn given_nested_dotfile_path_when_swap_init_then_neutralizes_all_segments() {
 
     // Act
     service
-        .swap_init(&project_dir, &[project_file.clone()])
+        .swap_init(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     // Assert - all dotfile segments should be neutralized
@@ -2894,7 +2900,7 @@ fn given_dotfile_in_vault_when_swap_in_then_finds_neutralized_path() {
 
     // Act
     let swapped = service
-        .swap_in(&project_dir, &[project_file.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     // Assert
@@ -2937,12 +2943,12 @@ fn given_dotfile_swapped_in_when_swap_out_then_restores_to_neutralized_path() {
 
     // Initialize (move to vault)
     service
-        .swap_init(&project_dir, &[project_file.clone()])
+        .swap_init(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     // Swap in
     service
-        .swap_in(&project_dir, &[project_file.clone()])
+        .swap_in(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     // Modify the file
@@ -2950,7 +2956,7 @@ fn given_dotfile_swapped_in_when_swap_out_then_restores_to_neutralized_path() {
 
     // Act - swap out
     service
-        .swap_out(&project_dir, &[project_file.clone()])
+        .swap_out(&project_dir, std::slice::from_ref(&project_file))
         .unwrap();
 
     // Assert - vault file should be at neutralized path with modifications
@@ -3013,7 +3019,7 @@ fn given_broken_symlink_in_vault_when_swap_in_then_succeeds() {
     let service = SwapService::new(fs, vault_service, settings);
 
     // Act - swap in should work with broken symlink
-    let result = service.swap_in(&project_dir, &[project_file.clone()]);
+    let result = service.swap_in(&project_dir, std::slice::from_ref(&project_file));
 
     // Assert - should succeed
     assert!(
@@ -3047,7 +3053,7 @@ fn given_broken_symlink_when_swap_init_then_preserves_symlink() {
     let service = SwapService::new(fs, vault_service, settings);
 
     // Act
-    let result = service.swap_init(&project_dir, &[project_link.clone()]);
+    let result = service.swap_init(&project_dir, std::slice::from_ref(&project_link));
 
     // Assert - should succeed and preserve symlink
     assert!(result.is_ok(), "swap_init should work with broken symlink");
@@ -3089,7 +3095,7 @@ fn given_broken_symlink_with_dotpath_when_full_roundtrip_then_works() {
     let service = SwapService::new(fs, vault_service, settings);
 
     // Act 1: swap init
-    let init_result = service.swap_init(&project_dir, &[project_link.clone()]);
+    let init_result = service.swap_init(&project_dir, std::slice::from_ref(&project_link));
     assert!(
         init_result.is_ok(),
         "swap_init failed: {:?}",
@@ -3106,7 +3112,7 @@ fn given_broken_symlink_with_dotpath_when_full_roundtrip_then_works() {
     );
 
     // Act 2: swap in
-    let in_result = service.swap_in(&project_dir, &[project_link.clone()]);
+    let in_result = service.swap_in(&project_dir, std::slice::from_ref(&project_link));
     assert!(in_result.is_ok(), "swap_in failed: {:?}", in_result.err());
 
     // Assert: project has the symlink back
@@ -3116,7 +3122,7 @@ fn given_broken_symlink_with_dotpath_when_full_roundtrip_then_works() {
     );
 
     // Act 3: swap out
-    let out_result = service.swap_out(&project_dir, &[project_link.clone()]);
+    let out_result = service.swap_out(&project_dir, std::slice::from_ref(&project_link));
     assert!(
         out_result.is_ok(),
         "swap_out failed: {:?}",

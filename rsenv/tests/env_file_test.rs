@@ -190,8 +190,8 @@ export ANOTHER=also_include
         env_file.variables.get("ANOTHER"),
         Some(&"also_include".to_string())
     );
-    assert!(env_file.variables.get("NOT_EXPORTED").is_none());
-    assert!(env_file.variables.get("ALSO_IGNORED").is_none());
+    assert!(!env_file.variables.contains_key("NOT_EXPORTED"));
+    assert!(!env_file.variables.contains_key("ALSO_IGNORED"));
 }
 
 #[test]

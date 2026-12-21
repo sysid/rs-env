@@ -290,7 +290,11 @@ impl EnvironmentService {
     ///
     /// Returns `(swept, created)`.
     pub fn init_files(&self, envs_dir: &Path, clear: bool) -> ApplicationResult<(usize, usize)> {
-        debug!("init_files: envs_dir={} clear={}", envs_dir.display(), clear);
+        debug!(
+            "init_files: envs_dir={} clear={}",
+            envs_dir.display(),
+            clear
+        );
 
         // Tolerate a vault whose envs/ was deleted outright
         self.fs
@@ -331,7 +335,11 @@ impl EnvironmentService {
             self.fs
                 .rename(&path, &backup)
                 .map_err(|e| ApplicationError::OperationFailed {
-                    context: format!("back up env file: {} -> {}", path.display(), backup.display()),
+                    context: format!(
+                        "back up env file: {} -> {}",
+                        path.display(),
+                        backup.display()
+                    ),
                     source: Box::new(e),
                 })?;
             swept += 1;
@@ -542,10 +550,8 @@ impl EnvironmentService {
 
             for line in content.lines() {
                 if let Some(caps) = re.captures(line) {
-                    let parents: Vec<String> = caps[1]
-                        .split_whitespace()
-                        .map(|p| p.to_string())
-                        .collect();
+                    let parents: Vec<String> =
+                        caps[1].split_whitespace().map(|p| p.to_string()).collect();
                     if parents.len() > 1 {
                         debug!(
                             "multi_parent_files: {} declares {} parents",

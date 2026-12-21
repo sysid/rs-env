@@ -35,7 +35,7 @@ impl MockEditor {
 impl Editor for MockEditor {
     fn open(&self, path: &Path) -> io::Result<()> {
         if self.should_fail {
-            return Err(io::Error::new(io::ErrorKind::Other, "editor failed"));
+            return Err(io::Error::other("editor failed"));
         }
         self.opened_files.lock().unwrap().push(path.to_path_buf());
         Ok(())
