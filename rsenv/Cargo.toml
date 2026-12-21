@@ -62,6 +62,3 @@ termtree = "1.0"
 
 # Temp files (for vimscript generation)
 tempfile = "3"
-
-[dev-dependencies]
-rstest = "0.29"

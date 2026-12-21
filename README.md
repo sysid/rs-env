@@ -10,7 +10,9 @@
 
 Some things belong to a project but must never be committed with it: E.g. env vars, secrets, 
 bespoke `docker-compose.yml`, personal notes. `rsenv` keeps them in a **vault** outside the repo,
-versioned and encrypted, and connects it to the project with a single symlink.
+versioned and encrypted, and connects it to the project with a single symlink. Think
+[chezmoi](https://www.chezmoi.io), but for each project's private files instead of your home
+directory's dotfiles.
 
 ![Project and vault: .envrc is a symlink to the vault's dot.envrc](doc/diagrams/vault-link.svg)
 

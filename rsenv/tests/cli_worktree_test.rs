@@ -12,7 +12,6 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use rstest::rstest;
 use tempfile::TempDir;
 use walkdir::WalkDir;
 
@@ -173,45 +172,48 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, String> {
 // Slice 1: vault-changing commands are refused in a linked worktree
 // ============================================================
 
-#[rstest]
-#[case::swap_in(&["swap", "in", "thoughts"])]
-#[case::swap_out_all(&["swap", "out"])]
-#[case::swap_out_path(&["swap", "out", "thoughts"])]
-#[case::swap_init(&["swap", "init", "local.txt"])]
-#[case::swap_sync_all(&["swap", "sync"])]
-#[case::swap_sync_path(&["swap", "sync", "--force", "thoughts"])]
-#[case::swap_delete(&["swap", "delete", "-y", "thoughts"])]
-#[case::guard_add(&["guard", "add", "local.txt"])]
-#[case::guard_restore(&["guard", "restore", "secret.txt"])]
-#[case::guard_delete(&["guard", "delete", "-y", "secret.txt"])]
-#[case::vault_init(&["vault", "init"])]
-#[case::vault_reset(&["vault", "reset"])]
-#[case::vault_commit(&["vault", "commit", "--auto"])]
-fn given_linked_worktree_when_vault_changing_command_then_refused_and_nothing_changes(
-    #[case] args: &[&str],
-) {
-    // Arrange
-    let fx = fixture();
-    fx.attach_by_hand();
-    fs::write(fx.wt.join("local.txt"), "local\n").unwrap();
-    let vault_before = snapshot(&fx.vault);
-    let main_before = snapshot(&fx.main);
-    let wt_before = snapshot(&fx.wt);
+#[test]
+fn given_linked_worktree_when_vault_changing_command_then_refused_and_nothing_changes() {
+    let cases: &[&[&str]] = &[
+        &["swap", "in", "thoughts"],
+        &["swap", "out"],
+        &["swap", "out", "thoughts"],
+        &["swap", "init", "local.txt"],
+        &["swap", "sync"],
+        &["swap", "sync", "--force", "thoughts"],
+        &["swap", "delete", "-y", "thoughts"],
+        &["guard", "add", "local.txt"],
+        &["guard", "restore", "secret.txt"],
+        &["guard", "delete", "-y", "secret.txt"],
+        &["vault", "init"],
+        &["vault", "reset"],
+        &["vault", "commit", "--auto"],
+    ];
+    for &args in cases {
+        // Arrange
+        let fx = fixture();
+        fx.attach_by_hand();
+        fs::write(fx.wt.join("local.txt"), "local\n").unwrap();
+        let vault_before = snapshot(&fx.vault);
+        let main_before = snapshot(&fx.main);
+        let wt_before = snapshot(&fx.wt);
 
-    // Act
-    let out = fx.rsenv(&fx.wt, args);
+        // Act
+        let out = fx.rsenv(&fx.wt, args);
 
-    // Assert
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(77), "{args:?}: {out:?}");
-    assert!(stderr.contains("linked git worktree"), "{args:?}: {stderr}");
-    assert!(
-        stderr.contains("run this there") && stderr.contains(&format!("{} ", fx.main.display())),
-        "must say where to run it instead: {stderr}"
-    );
-    assert_eq!(snapshot(&fx.vault), vault_before, "{args:?}: vault changed");
-    assert_eq!(snapshot(&fx.main), main_before, "{args:?}: main changed");
-    assert_eq!(snapshot(&fx.wt), wt_before, "{args:?}: worktree changed");
+        // Assert
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(77), "{args:?}: {out:?}");
+        assert!(stderr.contains("linked git worktree"), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("run this there")
+                && stderr.contains(&format!("{} ", fx.main.display())),
+            "{args:?}: must say where to run it instead: {stderr}"
+        );
+        assert_eq!(snapshot(&fx.vault), vault_before, "{args:?}: vault changed");
+        assert_eq!(snapshot(&fx.main), main_before, "{args:?}: main changed");
+        assert_eq!(snapshot(&fx.wt), wt_before, "{args:?}: worktree changed");
+    }
 }
 
 /// `vault reconnect` from a worktree would rewrite the vault's sourceDir to the
@@ -248,21 +250,25 @@ fn given_dash_c_pointing_at_linked_worktree_when_swap_out_then_refused() {
     assert!(fx.wt.join("thoughts").is_symlink());
 }
 
-#[rstest]
-#[case::swap_status(&["swap", "status"])]
-#[case::guard_list(&["guard", "list"])]
-#[case::info(&["info"])]
-#[case::info_check(&["info", "--check"])]
-fn given_linked_worktree_when_read_only_command_then_allowed(#[case] args: &[&str]) {
-    // Arrange
-    let fx = fixture();
-    fx.attach_by_hand();
+#[test]
+fn given_linked_worktree_when_read_only_command_then_allowed() {
+    let cases: &[&[&str]] = &[
+        &["swap", "status"],
+        &["guard", "list"],
+        &["info"],
+        &["info", "--check"],
+    ];
+    for &args in cases {
+        // Arrange
+        let fx = fixture();
+        fx.attach_by_hand();
 
-    // Act
-    let out = fx.rsenv(&fx.wt, args);
+        // Act
+        let out = fx.rsenv(&fx.wt, args);
 
-    // Assert
-    assert!(out.status.success(), "{args:?}: {out:?}");
+        // Assert
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
 }
 
 /// `--global` walks the vaults through their recorded sourceDir, never through the
@@ -298,53 +304,62 @@ fn given_main_checkout_without_borrowers_when_swap_out_then_allowed() {
 // Slice 2: swap-out in main while linked worktrees borrow
 // ============================================================
 
-#[rstest]
-#[case::swap_out_all(&["swap", "out"])]
-#[case::swap_out_path(&["swap", "out", "thoughts"])]
-#[case::swap_delete(&["swap", "delete", "-y", "thoughts"])]
-fn given_worktree_borrows_entry_when_swapping_it_out_in_main_then_refused(#[case] args: &[&str]) {
-    // Arrange
-    let fx = fixture();
-    fx.attach_by_hand();
-    let vault_before = snapshot(&fx.vault);
-    let main_before = snapshot(&fx.main);
+#[test]
+fn given_worktree_borrows_entry_when_swapping_it_out_in_main_then_refused() {
+    let cases: &[&[&str]] = &[
+        &["swap", "out"],
+        &["swap", "out", "thoughts"],
+        &["swap", "delete", "-y", "thoughts"],
+    ];
+    for &args in cases {
+        // Arrange
+        let fx = fixture();
+        fx.attach_by_hand();
+        let vault_before = snapshot(&fx.vault);
+        let main_before = snapshot(&fx.main);
 
-    // Act
-    let out = fx.rsenv(&fx.main, args);
+        // Act
+        let out = fx.rsenv(&fx.main, args);
 
-    // Assert
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(77), "{args:?}: {out:?}");
-    assert!(
-        stderr.contains(&fx.wt.display().to_string()),
-        "names the worktree: {stderr}"
-    );
-    assert!(stderr.contains("thoughts"), "names the entry: {stderr}");
-    assert!(
-        stderr.contains("rsenv worktree detach") && stderr.contains("--allow-borrowed"),
-        "names both ways out: {stderr}"
-    );
-    assert_eq!(snapshot(&fx.vault), vault_before, "{args:?}: vault changed");
-    assert_eq!(snapshot(&fx.main), main_before, "{args:?}: main changed");
+        // Assert
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(77), "{args:?}: {out:?}");
+        assert!(
+            stderr.contains(&fx.wt.display().to_string()),
+            "{args:?}: names the worktree: {stderr}"
+        );
+        assert!(
+            stderr.contains("thoughts"),
+            "{args:?}: names the entry: {stderr}"
+        );
+        assert!(
+            stderr.contains("rsenv worktree detach") && stderr.contains("--allow-borrowed"),
+            "{args:?}: names both ways out: {stderr}"
+        );
+        assert_eq!(snapshot(&fx.vault), vault_before, "{args:?}: vault changed");
+        assert_eq!(snapshot(&fx.main), main_before, "{args:?}: main changed");
+    }
 }
 
-#[rstest]
-#[case::swap_out_path(&["swap", "out", "--allow-borrowed", "thoughts"])]
-#[case::swap_delete(&["swap", "delete", "-y", "--allow-borrowed", "thoughts"])]
-fn given_worktree_borrows_entry_when_allow_borrowed_then_proceeds_and_link_dangles(
-    #[case] args: &[&str],
-) {
-    // Arrange
-    let fx = fixture();
-    fx.attach_by_hand();
+#[test]
+fn given_worktree_borrows_entry_when_allow_borrowed_then_proceeds_and_link_dangles() {
+    let cases: &[&[&str]] = &[
+        &["swap", "out", "--allow-borrowed", "thoughts"],
+        &["swap", "delete", "-y", "--allow-borrowed", "thoughts"],
+    ];
+    for &args in cases {
+        // Arrange
+        let fx = fixture();
+        fx.attach_by_hand();
 
-    // Act
-    let out = fx.rsenv(&fx.main, args);
+        // Act
+        let out = fx.rsenv(&fx.main, args);
 
-    // Assert
-    assert!(out.status.success(), "{args:?}: {out:?}");
-    assert!(fx.wt.join("thoughts").is_symlink());
-    assert!(!fx.wt.join("thoughts").exists(), "link dangles");
+        // Assert
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        assert!(fx.wt.join("thoughts").is_symlink(), "{args:?}");
+        assert!(!fx.wt.join("thoughts").exists(), "{args:?}: link dangles");
+    }
 }
 
 /// Only the entries being swapped out matter: the worktree borrowing the guarded
@@ -483,29 +498,33 @@ fn given_main_with_relative_envrc_when_attach_then_worktree_envrc_absolute_to_sa
     assert_eq!(link, fx.vault.join("dot.envrc"));
 }
 
-#[rstest]
-#[case::main_checkout(true)]
-#[case::plain_dir(false)]
-fn given_not_a_linked_worktree_when_attach_then_refused_nothing_written(#[case] in_main: bool) {
-    // Arrange
-    let fx = fixture();
-    let dir = if in_main {
-        fx.main.clone()
-    } else {
-        let d = fx.base_dir.join("plain");
-        fs::create_dir_all(&d).unwrap();
-        d
-    };
-    let before = snapshot(&dir);
+#[test]
+fn given_not_a_linked_worktree_when_attach_then_refused_nothing_written() {
+    // (case, in_main): the main checkout, or a plain directory outside any repo
+    for (case, in_main) in [("main checkout", true), ("plain dir", false)] {
+        // Arrange
+        let fx = fixture();
+        let dir = if in_main {
+            fx.main.clone()
+        } else {
+            let d = fx.base_dir.join("plain");
+            fs::create_dir_all(&d).unwrap();
+            d
+        };
+        let before = snapshot(&dir);
 
-    // Act
-    let out = fx.rsenv(&dir, &["worktree", "attach"]);
+        // Act
+        let out = fx.rsenv(&dir, &["worktree", "attach"]);
 
-    // Assert
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(77), "{out:?}");
-    assert!(stderr.contains("not a linked git worktree"), "{stderr}");
-    assert_eq!(snapshot(&dir), before);
+        // Assert
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(77), "{case}: {out:?}");
+        assert!(
+            stderr.contains("not a linked git worktree"),
+            "{case}: {stderr}"
+        );
+        assert_eq!(snapshot(&dir), before, "{case}: something was written");
+    }
 }
 
 #[test]
@@ -1019,27 +1038,24 @@ fn given_attached_worktree_when_swap_status_then_header_names_main_and_no_reconn
 }
 
 /// `info --check` keeps its meaning (valid vault yes/no): prompts and scripts use it.
-#[rstest]
-#[case::main("main", 0)]
-#[case::attached_worktree("attached", 0)]
-#[case::unattached_worktree("unattached", 1)]
-fn given_checkout_kind_when_info_check_then_exit_code_unchanged(
-    #[case] which: &str,
-    #[case] code: i32,
-) {
-    // Arrange
-    let fx = fixture();
-    if which == "attached" {
-        fx.rsenv_ok(&fx.wt, &["worktree", "attach"]);
+#[test]
+fn given_checkout_kind_when_info_check_then_exit_code_unchanged() {
+    // (checkout kind, expected exit code)
+    for (which, code) in [("main", 0), ("attached", 0), ("unattached", 1)] {
+        // Arrange
+        let fx = fixture();
+        if which == "attached" {
+            fx.rsenv_ok(&fx.wt, &["worktree", "attach"]);
+        }
+        let dir = if which == "main" { &fx.main } else { &fx.wt };
+
+        // Act
+        let out = fx.rsenv(dir, &["info", "--check"]);
+
+        // Assert
+        assert_eq!(out.status.code(), Some(code), "{which}: {out:?}");
+        assert!(out.stdout.is_empty(), "{which}: prints nothing");
     }
-    let dir = if which == "main" { &fx.main } else { &fx.wt };
-
-    // Act
-    let out = fx.rsenv(dir, &["info", "--check"]);
-
-    // Assert
-    assert_eq!(out.status.code(), Some(code), "{which}: {out:?}");
-    assert!(out.stdout.is_empty());
 }
 
 // ============================================================
@@ -1262,26 +1278,27 @@ fn given_global_without_auto_when_vault_commit_then_usage_error() {
     );
 }
 
-#[rstest]
-#[case::linked_worktree(true)]
-#[case::unrelated_dir(false)]
-fn given_any_cwd_when_vault_commit_global_then_commits_the_vault(#[case] in_worktree: bool) {
-    // Arrange
-    let fx = fixture();
-    fx.attach_by_hand();
-    let base = version_base(&fx);
-    let elsewhere = tempfile::TempDir::new().unwrap();
-    let cwd = if in_worktree {
-        fx.wt.clone()
-    } else {
-        elsewhere.path().to_path_buf()
-    };
+#[test]
+fn given_any_cwd_when_vault_commit_global_then_commits_the_vault() {
+    // (case, in_worktree): run from the linked worktree, or from an unrelated directory
+    for (case, in_worktree) in [("linked worktree", true), ("unrelated dir", false)] {
+        // Arrange
+        let fx = fixture();
+        fx.attach_by_hand();
+        let base = version_base(&fx);
+        let elsewhere = tempfile::TempDir::new().unwrap();
+        let cwd = if in_worktree {
+            fx.wt.clone()
+        } else {
+            elsewhere.path().to_path_buf()
+        };
 
-    // Act
-    let out = fx.rsenv(&cwd, &["vault", "commit", "--global", "-a", "--no-encrypt"]);
+        // Act
+        let out = fx.rsenv(&cwd, &["vault", "commit", "--global", "-a", "--no-encrypt"]);
 
-    // Assert
-    assert!(out.status.success(), "{out:?}");
-    let log = git_out(&base, &["log", "--oneline"]);
-    assert_eq!(log.lines().count(), 1, "{log}");
+        // Assert
+        assert!(out.status.success(), "{case}: {out:?}");
+        let log = git_out(&base, &["log", "--oneline"]);
+        assert_eq!(log.lines().count(), 1, "{case}: {log}");
+    }
 }
