@@ -20,6 +20,7 @@ use tracing::{debug, instrument};
 
 use crate::application::error::{ApplicationError, ApplicationResult};
 use crate::application::services::{SopsService, SwapService, VaultService};
+use crate::cli::output;
 use crate::config::Settings;
 use crate::infrastructure::traits::CommandRunner;
 
@@ -96,6 +97,19 @@ pub struct CommitOutcome {
     pub pushed: bool,
     /// Project state recorded in the message
     pub project_commit: ProjectCommit,
+}
+
+/// Result of `vault commit --global`.
+#[derive(Debug, Default)]
+pub struct GlobalCommitOutcome {
+    /// Vaults that got a commit, by vault directory name
+    pub committed: Vec<(String, CommitOutcome)>,
+    /// Vaults skipped because their recorded project is gone or uses another vault
+    pub skipped: Vec<String>,
+    /// Vaults that failed; each is left uncommitted
+    pub failures: Vec<(String, ApplicationError)>,
+    /// Whether the vault repo was pushed (only when nothing failed)
+    pub pushed: bool,
 }
 
 /// Commits a single project's vault data.
@@ -215,6 +229,66 @@ impl VaultCommitService {
             pushed,
             project_commit,
         })
+    }
+
+    /// Commit every vault under `vault_base_dir`, one commit per vault with changes.
+    ///
+    /// Each vault is committed through its recorded project exactly like [`Self::commit`]
+    /// (sync, encrypt, commit), so swapped-in entries are captured. A failing vault is
+    /// reported and left uncommitted while the others proceed; `opts.push` pushes once at
+    /// the end, and only if nothing failed. Does not depend on the current directory.
+    /// `opts.auto` must be set: an editor cannot open once per vault in a sweep.
+    #[instrument(skip(self))]
+    pub fn commit_global(
+        &self,
+        vault_base_dir: &Path,
+        opts: &CommitOptions,
+    ) -> ApplicationResult<GlobalCommitOutcome> {
+        let per_vault = CommitOptions {
+            push: false,
+            ..*opts
+        };
+        let mut outcome = GlobalCommitOutcome::default();
+
+        for recorded in self.swap.recorded_vaults(vault_base_dir) {
+            let id = recorded.vault_id.clone();
+            match self.vault_of(&recorded.project_path) {
+                Some(path) if same_dir(&path, &recorded.vault_path) => {}
+                Some(_) | None => {
+                    output::warning(&format!(
+                        "Skipping vault {id}: its project {} is missing or no longer uses \
+                         it.\n  Fix: rsenv vault reconnect {}",
+                        recorded.project_path.display(),
+                        recorded.vault_path.join("dot.envrc").display()
+                    ));
+                    outcome.skipped.push(id);
+                    continue;
+                }
+            }
+            match self.commit(&recorded.project_path, &per_vault) {
+                Ok(result) if result.commit.is_some() => outcome.committed.push((id, result)),
+                Ok(_) => debug!("commit_global: {id} has nothing to commit"),
+                Err(e) => outcome.failures.push((id, e)),
+            }
+        }
+
+        if opts.push && outcome.failures.is_empty() {
+            self.git(vault_base_dir, &["push"])?;
+            outcome.pushed = true;
+        }
+        Ok(outcome)
+    }
+
+    /// The vault a project directory uses, if it exists and has one.
+    fn vault_of(&self, project_dir: &Path) -> Option<PathBuf> {
+        if !project_dir.is_dir() {
+            return None;
+        }
+        self.vault_service
+            .get(project_dir)
+            .ok()
+            .flatten()
+            .map(|v| v.path)
     }
 
     // ============================================================
@@ -409,6 +483,15 @@ fn build_message(
         msg.push_str(&format!(" {} {}\n", change.status, change.path.display()));
     }
     msg
+}
+
+/// Compare directories by identity: recorded paths and resolved paths may differ by
+/// symlinks (`/tmp` vs `/private/tmp`).
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 #[cfg(test)]

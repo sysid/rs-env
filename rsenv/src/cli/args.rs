@@ -616,14 +616,22 @@ pub enum VaultCommands {
 
     /// Commit this project's vault data to the vault repo
     ///
-    /// Requires the project to be swapped out (`rsenv swap out`); refuses and names the
-    /// swapped-in paths otherwise. Makes one commit scoped to this project's vault
-    /// directory, stamped with the project's HEAD as the link back to the project state.
+    /// Syncs the entries this host has swapped in first (`rsenv swap sync`), so the
+    /// commit records the live content; they stay swapped in. Makes one commit scoped to
+    /// this project's vault directory, stamped with the project's HEAD as the link back
+    /// to the project state.
+    ///
+    /// --global commits every vault under <base_dir>/vaults the same way, one commit per
+    /// vault with changes, from any directory. A failing vault is reported and left
+    /// uncommitted; the others proceed, and --push then pushes nothing.
     #[command(verbatim_doc_comment)]
     Commit {
         /// Use a generated commit message instead of opening the editor
         #[arg(short = 'a', long)]
         auto: bool,
+        /// Commit every vault, not just this project's (requires -a)
+        #[arg(short, long, requires = "auto")]
+        global: bool,
         /// Push the vault repo after committing
         #[arg(long)]
         push: bool,

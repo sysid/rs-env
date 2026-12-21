@@ -1554,11 +1554,15 @@ fn handle_vault(
         }
         VaultCommands::Commit {
             auto,
+            global,
             push,
             no_encrypt,
         } => {
             let project_dir = project_dir_opt.unwrap_or_else(|| std::env::current_dir().unwrap());
-            require_main_checkout(&project_dir, |m| rerun_in(m, "vault commit"))?;
+            // --global reaches each project through its vault's sourceDir, never the cwd.
+            if !global {
+                require_main_checkout(&project_dir, |m| rerun_in(m, "vault commit"))?;
+            }
 
             // No borrower check: commit syncs but never swaps out, so worktree links into
             // swapped-in entries stay valid.
@@ -1583,6 +1587,41 @@ fn handle_vault(
                 push,
                 no_encrypt,
             };
+
+            if global {
+                let outcome = commit_service
+                    .commit_global(&settings.vaults_dir(), &opts)
+                    .map_err(|e| {
+                        rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(
+                            e,
+                        ))
+                    })?;
+                for (vault, result) in &outcome.committed {
+                    let sha = result.commit.as_deref().unwrap_or_default();
+                    output::success(&format!(
+                        "Committed {} to {} ({} files)",
+                        &sha[..7.min(sha.len())],
+                        vault,
+                        result.staged.len()
+                    ));
+                }
+                if outcome.committed.is_empty() && outcome.failures.is_empty() {
+                    output::info(&"All vaults up to date - nothing to commit");
+                }
+                if !outcome.failures.is_empty() {
+                    return Err(rsenv::cli::CliError::VaultsFailed(
+                        outcome
+                            .failures
+                            .iter()
+                            .map(|(vault, e)| (vault.clone(), e.to_string()))
+                            .collect(),
+                    ));
+                }
+                if outcome.pushed {
+                    output::success(&"Pushed vault repo");
+                }
+                return Ok(());
+            }
 
             let outcome = commit_service.commit(&project_dir, &opts).map_err(|e| {
                 rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(e))

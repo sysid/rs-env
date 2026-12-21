@@ -939,3 +939,276 @@ fn given_entry_swapped_in_by_another_host_when_commit_then_it_proceeds() {
     assert!(outcome.commit.is_some(), "expected a commit sha");
     assert_eq!(commit_count(&fx.vault_base), before + 1);
 }
+
+// ============================================================
+// vault commit --global: one commit per dirty vault, failures isolated
+// ============================================================
+
+struct Fleet {
+    _temp: TempDir,
+    base: PathBuf,
+    projects: Vec<PathBuf>,
+    vaults: Vec<PathBuf>,
+    service: VaultCommitService,
+    swap: Arc<SwapService>,
+}
+
+impl Fleet {
+    fn vaults_dir(&self) -> PathBuf {
+        self.base.join("vaults")
+    }
+
+    fn vault_dir_name(&self, i: usize) -> String {
+        self.vaults[i]
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string()
+    }
+}
+
+/// `count` projects (`p0`, `p1`, ...), each with a vault holding `swap/notes/n.md`, all
+/// committed once in one base repo.
+fn fleet(count: usize) -> Fleet {
+    let temp = TempDir::new().unwrap();
+    let base = temp.path().join("rsenv");
+    std::fs::create_dir_all(&base).unwrap();
+    let settings = Arc::new(test_settings(base.clone(), false));
+    let fs = Arc::new(RealFileSystem);
+    let vault_service = Arc::new(VaultService::new(fs.clone(), settings.clone()));
+    let swap = Arc::new(SwapService::new(
+        fs.clone(),
+        vault_service.clone(),
+        settings.clone(),
+    ));
+
+    let mut projects = Vec::new();
+    let mut vaults = Vec::new();
+    for i in 0..count {
+        let project = temp.path().join(format!("p{i}"));
+        std::fs::create_dir_all(project.join("notes")).unwrap();
+        std::fs::write(project.join("notes/n.md"), format!("p{i}\n")).unwrap();
+        let vault = vault_service.init(&project, false).unwrap();
+        swap.swap_init(&project, &[project.join("notes")]).unwrap();
+        projects.push(project);
+        vaults.push(vault.path);
+    }
+
+    git_init(&base);
+    std::fs::write(base.join(".gitignore"), "*.env\n*.envrc\n").unwrap();
+    git(&base, &["add", "-A", "."]);
+    git(&base, &["commit", "-m", "fleet"]);
+
+    let cmd = Arc::new(RealCommandRunner);
+    let sops = Arc::new(SopsService::new(fs, cmd.clone(), settings.clone()));
+    let service = VaultCommitService::new(swap.clone(), vault_service, sops, cmd, settings);
+    Fleet {
+        _temp: temp,
+        base,
+        projects,
+        vaults,
+        service,
+        swap,
+    }
+}
+
+fn files_of(repo: &Path, rev: &str) -> Vec<String> {
+    git(repo, &["show", "--name-only", "--format=", rev])
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn given_two_dirty_vaults_one_swapped_in_when_commit_global_then_one_commit_per_vault() {
+    // Arrange - SC-004: p0 edits a swapped-in entry, p1 changed its vault directly
+    let f = fleet(2);
+    f.swap
+        .swap_in(&f.projects[0], &[PathBuf::from("notes")])
+        .unwrap();
+    std::fs::write(f.projects[0].join("notes/n.md"), "live edit\n").unwrap();
+    std::fs::write(f.vaults[1].join("swap/notes/n.md"), "vault edit\n").unwrap();
+    let before = commit_count(&f.base);
+
+    // Act
+    let outcome = f.service.commit_global(&f.vaults_dir(), &auto()).unwrap();
+
+    // Assert
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert_eq!(commit_count(&f.base), before + 2);
+    for rev in ["HEAD", "HEAD~1"] {
+        let files = files_of(&f.base, rev);
+        let owner: Vec<usize> = (0..2)
+            .filter(|&i| {
+                files
+                    .iter()
+                    .all(|l| l.starts_with(&format!("vaults/{}/", f.vault_dir_name(i))))
+            })
+            .collect();
+        assert_eq!(
+            owner.len(),
+            1,
+            "{rev} must touch exactly one vault: {files:?}"
+        );
+        let message = git(&f.base, &["log", "-1", "--format=%B", rev]);
+        assert!(message.contains("project-commit:"), "{message}");
+    }
+    let statuses = f.swap.status_all_vaults(&f.vaults_dir()).unwrap();
+    assert_eq!(statuses.len(), 1, "p0 stays swapped in: {statuses:?}");
+}
+
+#[test]
+fn given_one_clean_vault_when_commit_global_then_no_commit_for_it() {
+    // Arrange
+    let f = fleet(2);
+    std::fs::write(f.vaults[1].join("swap/notes/n.md"), "vault edit\n").unwrap();
+    let before = commit_count(&f.base);
+
+    // Act
+    let outcome = f.service.commit_global(&f.vaults_dir(), &auto()).unwrap();
+
+    // Assert
+    assert_eq!(commit_count(&f.base), before + 1);
+    assert_eq!(outcome.committed.len(), 1, "{:?}", outcome.committed);
+    assert!(files_of(&f.base, "HEAD")
+        .iter()
+        .all(|l| l.starts_with(&format!("vaults/{}/", f.vault_dir_name(1)))));
+}
+
+#[test]
+fn given_vault_with_stale_source_dir_when_commit_global_then_skipped_and_others_committed() {
+    // Arrange - p0's project directory is gone
+    let f = fleet(2);
+    std::fs::write(f.vaults[0].join("swap/notes/n.md"), "orphan edit\n").unwrap();
+    std::fs::write(f.vaults[1].join("swap/notes/n.md"), "vault edit\n").unwrap();
+    std::fs::remove_dir_all(&f.projects[0]).unwrap();
+    let before = commit_count(&f.base);
+
+    // Act
+    let outcome = f.service.commit_global(&f.vaults_dir(), &auto()).unwrap();
+
+    // Assert
+    assert_eq!(outcome.skipped, vec![f.vault_dir_name(0)]);
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert_eq!(commit_count(&f.base), before + 1);
+}
+
+#[test]
+fn given_sync_conflict_in_one_vault_when_commit_global_then_others_committed_and_failure_reported()
+{
+    // Arrange - three vaults; p1's vault copy changed behind its lock
+    let f = fleet(3);
+    for i in 0..3 {
+        f.swap
+            .swap_in(&f.projects[i], &[PathBuf::from("notes")])
+            .unwrap();
+        std::fs::write(f.projects[i].join("notes/n.md"), "live edit\n").unwrap();
+    }
+    std::fs::write(f.vaults[1].join("swap/notes/n.md"), "pulled\n").unwrap();
+    let before = commit_count(&f.base);
+
+    // Act
+    let outcome = f.service.commit_global(&f.vaults_dir(), &auto()).unwrap();
+
+    // Assert
+    assert_eq!(outcome.failures.len(), 1, "{:?}", outcome.failures);
+    assert_eq!(outcome.failures[0].0, f.vault_dir_name(1));
+    assert!(matches!(
+        outcome.failures[0].1,
+        ApplicationError::SyncConflict(_)
+    ));
+    assert_eq!(commit_count(&f.base), before + 2, "p0 and p2 committed");
+    assert_eq!(
+        std::fs::read_to_string(f.vaults[1].join("swap/notes/n.md")).unwrap(),
+        "pulled\n",
+        "the failed vault is left as it was"
+    );
+}
+
+fn add_bare_remote(f: &Fleet) -> PathBuf {
+    let remote = f.base.parent().unwrap().join("remote.git");
+    let out = Command::new("git")
+        .args(["init", "--bare", "--template=", "-b", "main"])
+        .arg(&remote)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    git(
+        &f.base,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(&f.base, &["push", "-u", "origin", "main"]);
+    remote
+}
+
+fn push_auto() -> CommitOptions {
+    CommitOptions {
+        push: true,
+        ..auto()
+    }
+}
+
+#[test]
+fn given_push_when_commit_global_then_remote_receives_every_commit() {
+    // Arrange
+    let f = fleet(2);
+    let remote = add_bare_remote(&f);
+    std::fs::write(f.vaults[0].join("swap/notes/n.md"), "a\n").unwrap();
+    std::fs::write(f.vaults[1].join("swap/notes/n.md"), "b\n").unwrap();
+
+    // Act
+    let outcome = f
+        .service
+        .commit_global(&f.vaults_dir(), &push_auto())
+        .unwrap();
+
+    // Assert
+    assert!(outcome.pushed);
+    assert_eq!(
+        git(&remote, &["rev-parse", "main"]),
+        git(&f.base, &["rev-parse", "HEAD"])
+    );
+    assert_eq!(commit_count(&remote), commit_count(&f.base));
+}
+
+#[test]
+fn given_push_and_a_failing_vault_when_commit_global_then_nothing_pushed() {
+    // Arrange
+    let f = fleet(2);
+    let remote = add_bare_remote(&f);
+    let remote_before = git(&remote, &["rev-parse", "main"]);
+    f.swap
+        .swap_in(&f.projects[0], &[PathBuf::from("notes")])
+        .unwrap();
+    std::fs::write(f.vaults[0].join("swap/notes/n.md"), "pulled\n").unwrap();
+    std::fs::write(f.vaults[1].join("swap/notes/n.md"), "b\n").unwrap();
+
+    // Act
+    let outcome = f
+        .service
+        .commit_global(&f.vaults_dir(), &push_auto())
+        .unwrap();
+
+    // Assert
+    assert_eq!(outcome.failures.len(), 1);
+    assert!(!outcome.pushed);
+    assert_eq!(git(&remote, &["rev-parse", "main"]), remote_before);
+}
+
+#[test]
+fn given_secret_reencrypted_by_commit_global_when_sync_then_not_refused() {
+    // Arrange - FR-034 through the global path
+    let fx = setup_swapped_in_secret();
+    std::fs::write(fx.project_dir.join("thoughts/secret.env"), "KEY=2\n").unwrap();
+
+    // Act
+    let outcome = fx
+        .service
+        .commit_global(&fx.vault_base.join("vaults"), &auto())
+        .unwrap();
+
+    // Assert
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert_eq!(outcome.committed.len(), 1);
+    assert!(fx.swap.sync(&fx.project_dir, &[], false).is_ok());
+}

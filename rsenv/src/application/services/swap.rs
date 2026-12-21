@@ -94,6 +94,16 @@ pub struct SwapEntryDiff {
     pub vault_changed: bool,
 }
 
+/// A vault found under the vaults directory, with the project it records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedVault {
+    /// Vault directory name (`<name>-<id>`)
+    pub vault_id: String,
+    pub vault_path: PathBuf,
+    /// `sourceDir` from the vault's metadata; may no longer exist
+    pub project_path: PathBuf,
+}
+
 /// One validated entry of a `swap delete`: everything `apply_delete` needs, so the CLI
 /// can show the plan and ask before anything changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1949,6 +1959,46 @@ impl SwapService {
     ///
     /// # Returns
     /// Vec of VaultSwapStatus for vaults with active swaps (empty vec if all clean)
+    /// Every vault directly under `vault_base_dir` with readable rsenv metadata, and the
+    /// project directory it records (`sourceDir`, not checked for existence).
+    pub fn recorded_vaults(&self, vault_base_dir: &Path) -> Vec<RecordedVault> {
+        let mut found = Vec::new();
+        if !self.fs.exists(vault_base_dir) {
+            return found;
+        }
+        for entry in WalkDir::new(vault_base_dir)
+            .min_depth(1)
+            .max_depth(1) // Only immediate children (vaults are direct subdirs)
+            .sort_by_file_name()
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_dir())
+        {
+            let vault_path = entry.path().to_path_buf();
+            let dot_envrc_path = vault_path.join("dot.envrc");
+            let metadata = match self.fs.read_to_string(&dot_envrc_path) {
+                Ok(content) => parse_rsenv_metadata(&content),
+                Err(e) => {
+                    debug!("recorded_vaults: skipping {} ({})", vault_path.display(), e);
+                    continue;
+                }
+            };
+            let Some(metadata) = metadata else {
+                debug!(
+                    "recorded_vaults: no valid metadata in {}",
+                    dot_envrc_path.display()
+                );
+                continue;
+            };
+            found.push(RecordedVault {
+                vault_id: entry.file_name().to_string_lossy().to_string(),
+                project_path: PathBuf::from(expand_env_vars(&metadata.source_dir)),
+                vault_path,
+            });
+        }
+        found
+    }
+
     pub fn status_all_vaults(
         &self,
         vault_base_dir: &Path,
@@ -1964,56 +2014,12 @@ impl SwapService {
             return Ok(results);
         }
 
-        // Walk vault_base_dir looking for directories containing dot.envrc
-        for entry in WalkDir::new(vault_base_dir)
-            .min_depth(1)
-            .max_depth(1) // Only immediate children (vaults are direct subdirs)
-            .into_iter()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_dir())
+        for RecordedVault {
+            vault_id,
+            vault_path,
+            project_path,
+        } in self.recorded_vaults(vault_base_dir)
         {
-            let vault_path = entry.path().to_path_buf();
-            let dot_envrc_path = vault_path.join("dot.envrc");
-
-            // Skip if no dot.envrc (not a valid vault)
-            if !self.fs.exists(&dot_envrc_path) {
-                debug!(
-                    "status_all_vaults: skipping {} (no dot.envrc)",
-                    vault_path.display()
-                );
-                continue;
-            }
-
-            // Read and parse dot.envrc metadata
-            let content = match self.fs.read_to_string(&dot_envrc_path) {
-                Ok(c) => c,
-                Err(e) => {
-                    debug!(
-                        "status_all_vaults: failed to read {}: {}",
-                        dot_envrc_path.display(),
-                        e
-                    );
-                    continue;
-                }
-            };
-
-            let metadata = match parse_rsenv_metadata(&content) {
-                Some(m) => m,
-                None => {
-                    debug!(
-                        "status_all_vaults: no valid metadata in {}",
-                        dot_envrc_path.display()
-                    );
-                    continue;
-                }
-            };
-
-            let project_path = PathBuf::from(expand_env_vars(&metadata.source_dir));
-            let vault_id = vault_path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-
             // Validate metadata: warn if project path doesn't exist
             let project_path_valid = self.fs.exists(&project_path);
             if !project_path_valid {

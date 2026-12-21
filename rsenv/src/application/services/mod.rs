@@ -16,11 +16,14 @@ mod worktree;
 pub use environment::{EnvHierarchy, EnvOutput, EnvironmentService, MultiParentFile};
 pub use gitignore::{GitignoreDiff, GitignoreService, GitignoreStatus, VaultGitignoreStatus};
 pub use sops::{DecryptOutcome, DecryptReport, SopsService};
-pub use swap::{is_binary, SwapChange, SwapChangeKind, SwapDeletion, SwapEntryDiff, SwapService};
+pub use swap::{
+    is_binary, RecordedVault, SwapChange, SwapChangeKind, SwapDeletion, SwapEntryDiff, SwapService,
+};
 pub use swap_log::{LogOptions, SwapLogService};
 pub use vault::{GuardDeletion, VaultService};
 pub use vault_commit::{
-    CommitOptions, CommitOutcome, ProjectCommit, StagedChange, VaultCommitService,
+    CommitOptions, CommitOutcome, GlobalCommitOutcome, ProjectCommit, StagedChange,
+    VaultCommitService,
 };
 pub use worktree::{
     AttachItem, AttachPlan, DetachReport, Problem, Severity, SkipReason, WorktreeService,

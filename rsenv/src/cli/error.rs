@@ -37,6 +37,14 @@ pub enum CliError {
     /// would point at the committed original, or at nothing.
     #[error("{}", describe_borrowers(.0))]
     Borrowed(Vec<Borrower>),
+
+    /// A `--global` run went on past failing vaults; these are all of them.
+    #[error(
+        "{} vault(s) failed and were left as they were:\n{}",
+        .0.len(),
+        .0.iter().map(|(vault, err)| format!("  {vault}: {err}")).collect::<Vec<_>>().join("\n")
+    )]
+    VaultsFailed(Vec<(String, String)>),
 }
 
 /// Result type for CLI operations.
@@ -48,6 +56,7 @@ impl CliError {
         match self {
             CliError::InvalidArgs(_) | CliError::Usage(_) => crate::exitcode::USAGE,
             CliError::LinkedWorktree { .. } | CliError::Borrowed(_) => crate::exitcode::NOPERM,
+            CliError::VaultsFailed(_) => crate::exitcode::SOFTWARE,
             CliError::Infra(e) => match e {
                 InfraError::Io { .. } => crate::exitcode::IOERR,
                 InfraError::Sops { .. } => crate::exitcode::SOFTWARE,

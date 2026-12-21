@@ -1229,3 +1229,56 @@ fn given_unattached_worktree_with_own_envrc_when_env_envrc_then_updated() {
         .unwrap()
         .contains("STAGE=staging"));
 }
+
+// ============================================================
+// vault commit --global
+// ============================================================
+
+/// Make the fixture's base dir a git repo whose gitignore keeps plaintext fixtures out.
+fn version_base(fx: &Fixture) -> PathBuf {
+    let base = fx.vault.parent().unwrap().parent().unwrap().to_path_buf();
+    git(&base, &["init", "-q", "--template=", "-b", "main"]);
+    git(&base, &["config", "user.email", "test@example.com"]);
+    git(&base, &["config", "user.name", "Test User"]);
+    git(&base, &["config", "commit.gpgsign", "false"]);
+    fs::write(base.join(".gitignore"), "guarded/\nenvs/\ndot.envrc\n").unwrap();
+    base
+}
+
+#[test]
+fn given_global_without_auto_when_vault_commit_then_usage_error() {
+    // Arrange
+    let fx = fixture();
+
+    // Act
+    let out = fx.rsenv(&fx.main, &["vault", "commit", "--global"]);
+
+    // Assert: an editor cannot open once per vault in a sweep
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--auto"), "must name the missing flag: {stderr}");
+}
+
+#[rstest]
+#[case::linked_worktree(true)]
+#[case::unrelated_dir(false)]
+fn given_any_cwd_when_vault_commit_global_then_commits_the_vault(#[case] in_worktree: bool) {
+    // Arrange
+    let fx = fixture();
+    fx.attach_by_hand();
+    let base = version_base(&fx);
+    let elsewhere = tempfile::TempDir::new().unwrap();
+    let cwd = if in_worktree {
+        fx.wt.clone()
+    } else {
+        elsewhere.path().to_path_buf()
+    };
+
+    // Act
+    let out = fx.rsenv(&cwd, &["vault", "commit", "--global", "-a", "--no-encrypt"]);
+
+    // Assert
+    assert!(out.status.success(), "{out:?}");
+    let log = git_out(&base, &["log", "--oneline"]);
+    assert_eq!(log.lines().count(), 1, "{log}");
+}
