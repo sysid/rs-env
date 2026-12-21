@@ -4091,3 +4091,211 @@ fn given_swapped_in_flat_file_when_modified_then_diff_reports_modified() {
     assert_eq!(diffs[0].changes.len(), 1);
     assert_eq!(diffs[0].changes[0].kind, SwapChangeKind::Modified);
 }
+
+// ============================================================
+// Paths given by their vault (neutralized) name
+// ============================================================
+
+/// Vault holds `swap/dot.myconf/settings.json`, the project the original `.myconf/`.
+fn setup_dot_dir_override(temp: &TempDir) -> (PathBuf, PathBuf, SwapService) {
+    let (project_dir, vault_path, settings) = setup_project(temp);
+    let vault_dir = vault_path.join("swap/dot.myconf");
+    std::fs::create_dir_all(&vault_dir).unwrap();
+    std::fs::write(vault_dir.join("settings.json"), "override\n").unwrap();
+    std::fs::create_dir_all(project_dir.join(".myconf")).unwrap();
+    std::fs::write(project_dir.join(".myconf/settings.json"), "original\n").unwrap();
+
+    let fs = Arc::new(RealFileSystem);
+    let vault_service = Arc::new(VaultService::new(fs.clone(), settings.clone()));
+    let service = SwapService::new(fs, vault_service, settings);
+    (project_dir, vault_path, service)
+}
+
+#[test]
+fn given_dir_swapped_in_by_vault_name_when_swap_out_by_vault_name_then_restored_without_orphan() {
+    // Arrange
+    let temp = TempDir::new().unwrap();
+    let (project_dir, vault_path, service) = setup_dot_dir_override(&temp);
+    service
+        .swap_in(&project_dir, &[PathBuf::from("dot.myconf")])
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(project_dir.join(".myconf/settings.json")).unwrap(),
+        "override\n",
+        "the variant must land under the project-side name"
+    );
+    std::fs::write(project_dir.join(".myconf/settings.json"), "edited\n").unwrap();
+
+    // Act
+    service
+        .swap_out(&project_dir, &[PathBuf::from("dot.myconf")])
+        .unwrap();
+
+    // Assert
+    assert_eq!(
+        std::fs::read_to_string(vault_path.join("swap/dot.myconf/settings.json")).unwrap(),
+        "edited\n",
+        "edits must reach the vault"
+    );
+    assert_eq!(
+        std::fs::read_to_string(project_dir.join(".myconf/settings.json")).unwrap(),
+        "original\n",
+        "the original must be restored"
+    );
+    assert!(
+        !project_dir.join("dot.myconf").exists(),
+        "no orphan dot.myconf"
+    );
+    let status = service.status(&project_dir).unwrap();
+    assert!(
+        status.iter().all(|f| f.state == SwapState::Out),
+        "nothing may stay swapped in: {:?}",
+        status
+    );
+}
+
+#[test]
+fn given_dir_swapped_in_by_vault_name_when_swap_out_by_project_name_then_restored_without_orphan() {
+    // Arrange
+    let temp = TempDir::new().unwrap();
+    let (project_dir, vault_path, service) = setup_dot_dir_override(&temp);
+    service
+        .swap_in(&project_dir, &[PathBuf::from("dot.myconf")])
+        .unwrap();
+    std::fs::write(project_dir.join(".myconf/settings.json"), "edited\n").unwrap();
+
+    // Act
+    service
+        .swap_out(&project_dir, &[PathBuf::from(".myconf")])
+        .unwrap();
+
+    // Assert
+    assert_eq!(
+        std::fs::read_to_string(vault_path.join("swap/dot.myconf/settings.json")).unwrap(),
+        "edited\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(project_dir.join(".myconf/settings.json")).unwrap(),
+        "original\n"
+    );
+    assert!(
+        !project_dir.join("dot.myconf").exists(),
+        "no orphan dot.myconf"
+    );
+}
+
+#[test]
+fn given_file_swapped_in_by_vault_name_when_status_then_reports_project_side_path() {
+    // Arrange
+    let temp = TempDir::new().unwrap();
+    let (project_dir, vault_path, settings) = setup_project(&temp);
+    std::fs::create_dir_all(vault_path.join("swap")).unwrap();
+    std::fs::write(vault_path.join("swap/dot.gitignore"), "override\n").unwrap();
+    std::fs::write(project_dir.join(".gitignore"), "original\n").unwrap();
+
+    let fs = Arc::new(RealFileSystem);
+    let vault_service = Arc::new(VaultService::new(fs.clone(), settings.clone()));
+    let service = SwapService::new(fs, vault_service, settings);
+
+    // Act
+    service
+        .swap_in(&project_dir, &[PathBuf::from("dot.gitignore")])
+        .unwrap();
+    let status = service.status(&project_dir).unwrap();
+
+    // Assert
+    assert_eq!(
+        std::fs::read_to_string(project_dir.join(".gitignore")).unwrap(),
+        "override\n",
+        "the variant must land under the project-side name"
+    );
+    assert!(
+        !project_dir.join("dot.gitignore").exists(),
+        "no file under the vault name"
+    );
+    let entry = status
+        .iter()
+        .find(|f| matches!(f.state, SwapState::In { .. }))
+        .expect("one entry swapped in");
+    assert_eq!(entry.project_path, project_dir.join(".gitignore"));
+}
+
+// ============================================================
+// Dot-name collisions: `.foo` next to a literal `dot.foo`
+// ============================================================
+
+#[test]
+fn given_dir_with_dot_name_collision_when_swap_init_then_refuses_and_keeps_both() {
+    // Arrange: neutralizing `.foo` would rename it onto the existing `dot.foo`
+    let temp = TempDir::new().unwrap();
+    let (project_dir, vault_path, settings) = setup_project(&temp);
+    let app = project_dir.join("appdir");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join(".foo"), "dotfile\n").unwrap();
+    std::fs::write(app.join("dot.foo"), "literal\n").unwrap();
+
+    let fs = Arc::new(RealFileSystem);
+    let vault_service = Arc::new(VaultService::new(fs.clone(), settings.clone()));
+    let service = SwapService::new(fs, vault_service, settings);
+
+    // Act
+    let err = service
+        .swap_init(&project_dir, &[PathBuf::from("appdir")])
+        .unwrap_err();
+
+    // Assert
+    let msg = err.to_string();
+    assert!(msg.contains(".foo"), "error must name the dot-file: {msg}");
+    assert!(
+        msg.contains("dot.foo"),
+        "error must name the literal: {msg}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(app.join(".foo")).unwrap(),
+        "dotfile\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(app.join("dot.foo")).unwrap(),
+        "literal\n"
+    );
+    assert!(
+        !vault_path.join("swap/appdir").exists(),
+        "nothing may be moved into the vault"
+    );
+}
+
+#[test]
+fn given_swapped_in_dir_that_gained_a_collision_when_swap_out_then_refuses_and_keeps_both() {
+    // Arrange
+    let temp = TempDir::new().unwrap();
+    let (project_dir, vault_path, settings) = setup_project(&temp);
+    let vault_app = vault_path.join("swap/appdir");
+    std::fs::create_dir_all(&vault_app).unwrap();
+    std::fs::write(vault_app.join("dot.foo"), "dotfile\n").unwrap();
+
+    let fs = Arc::new(RealFileSystem);
+    let vault_service = Arc::new(VaultService::new(fs.clone(), settings.clone()));
+    let service = SwapService::new(fs, vault_service, settings);
+    service
+        .swap_in(&project_dir, &[PathBuf::from("appdir")])
+        .unwrap();
+    let app = project_dir.join("appdir");
+    std::fs::write(app.join("dot.foo"), "literal\n").unwrap();
+
+    // Act
+    let err = service
+        .swap_out(&project_dir, &[PathBuf::from("appdir")])
+        .unwrap_err();
+
+    // Assert
+    let msg = err.to_string();
+    assert!(msg.contains("dot.foo"), "error must name the pair: {msg}");
+    assert_eq!(
+        std::fs::read_to_string(app.join(".foo")).unwrap(),
+        "dotfile\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(app.join("dot.foo")).unwrap(),
+        "literal\n"
+    );
+}

@@ -219,6 +219,46 @@ impl SwapService {
     // Helper methods for vault paths
     // ============================================================
 
+    /// Resolve a user-given swap path to `(absolute project path, path relative to project)`.
+    ///
+    /// With `to_project_name`, a path given by its vault name (`dot.x`, which tab completion
+    /// against the vault offers) is mapped to its project-side name (`.x`) first, so that
+    /// recording, backup, rename and status all agree on one path. A literal `dot.*` project
+    /// name cannot be told apart from a neutralized one (`neutralize_name` is not injective);
+    /// it maps to the dot-file, as `restore_dotfiles` already does inside swapped directories.
+    fn resolve_entry(
+        project_dir: &Path,
+        file: &Path,
+        to_project_name: bool,
+    ) -> ApplicationResult<(PathBuf, PathBuf)> {
+        // Sanitize trailing whitespace (NBSP from copy-paste) before anything else
+        let project_file = if file.is_absolute() {
+            sanitize_path(file)
+        } else {
+            sanitize_path(&project_dir.join(file))
+        };
+        let relative = project_file
+            .strip_prefix(project_dir)
+            .map_err(|_| ApplicationError::OperationFailed {
+                context: format!(
+                    "file {} is not within project {}",
+                    project_file.display(),
+                    project_dir.display()
+                ),
+                source: Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "file not in project",
+                )),
+            })?
+            .to_path_buf();
+        let relative = if to_project_name {
+            restore_path(&relative)
+        } else {
+            relative
+        };
+        Ok((project_dir.join(&relative), relative))
+    }
+
     /// Get sentinel path in vault for a file.
     /// Format: `vault/swap/<neutralized_rel_path>@@<hostname>@@rsenv_active`
     fn get_sentinel_path(swap_dir: &Path, relative: &Path, hostname: &str) -> PathBuf {
@@ -299,6 +339,9 @@ impl SwapService {
     /// Prevents dot-files in vault from having active effects (e.g., .gitignore
     /// affecting git's view of vault, .envrc being sourced by direnv).
     fn neutralize_dotfiles(&self, path: &Path) -> ApplicationResult<()> {
+        // Safety net: callers check before moving anything, but a rename here must never
+        // be allowed to replace an existing destination.
+        self.refuse_dotname_collisions(path)?;
         if self.fs.is_dir(path) {
             // For directories, we need to handle this carefully:
             // 1. First collect all dot-files/dirs to rename (to avoid iterator invalidation)
@@ -350,6 +393,58 @@ impl SwapService {
             }
         }
         Ok(())
+    }
+
+    /// Pairs `(.foo, dot.foo)` inside directory `path` that neutralizing would merge.
+    ///
+    /// On Unix `rename` silently replaces an existing destination, so renaming `.foo` onto
+    /// a literal `dot.foo` would destroy the latter.
+    fn find_dotname_collisions(&self, path: &Path) -> Vec<(PathBuf, PathBuf)> {
+        if !self.fs.is_dir(path) || self.fs.is_symlink(path) {
+            return Vec::new();
+        }
+        WalkDir::new(path)
+            .min_depth(1)
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                if !is_dotfile(name) {
+                    return None;
+                }
+                let target = entry
+                    .path()
+                    .with_file_name(neutralize_name(&name.to_string_lossy()));
+                self.fs
+                    .exists_or_is_symlink(&target)
+                    .then(|| (entry.path().to_path_buf(), target))
+            })
+            .collect()
+    }
+
+    /// Fail, changing nothing, if neutralizing `path` would merge two names into one.
+    ///
+    /// Called BEFORE content is moved, so a refusal leaves every file where it was.
+    fn refuse_dotname_collisions(&self, path: &Path) -> ApplicationResult<()> {
+        let collisions = self.find_dotname_collisions(path);
+        if collisions.is_empty() {
+            return Ok(());
+        }
+        let pairs: Vec<String> = collisions
+            .iter()
+            .map(|(dot, literal)| format!("  {} vs {}", dot.display(), literal.display()))
+            .collect();
+        Err(ApplicationError::OperationFailed {
+            context: format!(
+                "both a dot-file and its vault name exist; the vault stores `.foo` as \
+                 `dot.foo`, so one would overwrite the other. Rename one of each pair:\n{}",
+                pairs.join("\n")
+            ),
+            source: Box::new(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "dot-name collision",
+            )),
+        })
     }
 
     /// Restore neutralized dot-files in path: `dot.foo` → `.foo`
@@ -484,27 +579,8 @@ impl SwapService {
         let mut swapped = Vec::new();
 
         for file in files {
-            // Normalize to absolute project path, sanitizing trailing whitespace
-            let project_file = if file.is_absolute() {
-                sanitize_path(file)
-            } else {
-                sanitize_path(&project_dir.join(file))
-            };
-
-            // Get relative path for vault lookup
-            let relative = project_file.strip_prefix(project_dir).map_err(|_| {
-                ApplicationError::OperationFailed {
-                    context: format!(
-                        "file {} is not within project {}",
-                        project_file.display(),
-                        project_dir.display()
-                    ),
-                    source: Box::new(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "file not in project",
-                    )),
-                }
-            })?;
+            let (project_file, relative) = Self::resolve_entry(project_dir, file, true)?;
+            let relative = relative.as_path();
 
             // Compute vault path - first try neutralized form (expected after init/swap_out)
             let neutralized_relative = neutralize_path(relative);
@@ -719,25 +795,8 @@ impl SwapService {
         let mut swapped = Vec::new();
 
         for file in files {
-            let project_file = if file.is_absolute() {
-                file.clone()
-            } else {
-                project_dir.join(file)
-            };
-
-            let relative = project_file.strip_prefix(project_dir).map_err(|_| {
-                ApplicationError::OperationFailed {
-                    context: format!(
-                        "file {} is not within project {}",
-                        project_file.display(),
-                        project_dir.display()
-                    ),
-                    source: Box::new(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "file not in project",
-                    )),
-                }
-            })?;
+            let (project_file, relative) = Self::resolve_entry(project_dir, file, true)?;
+            let relative = relative.as_path();
 
             // Neutralize path for vault storage (e.g., .github → dot.github)
             let neutralized_relative = neutralize_path(relative);
@@ -773,6 +832,7 @@ impl SwapService {
                     // Use exists_or_is_symlink to handle symlinks correctly
                     let project_existed = self.fs.exists_or_is_symlink(&project_file);
                     if project_existed {
+                        self.refuse_dotname_collisions(&project_file)?;
                         debug!(
                             "swap_out: moving {} to vault at {}",
                             project_file.display(),
@@ -880,25 +940,10 @@ impl SwapService {
         let mut initialized = Vec::new();
 
         for file in files {
-            let project_file = if file.is_absolute() {
-                sanitize_path(file)
-            } else {
-                sanitize_path(&project_dir.join(file))
-            };
-
-            let relative = project_file.strip_prefix(project_dir).map_err(|_| {
-                ApplicationError::OperationFailed {
-                    context: format!(
-                        "file {} is not within project {}",
-                        project_file.display(),
-                        project_dir.display()
-                    ),
-                    source: Box::new(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "file not in project",
-                    )),
-                }
-            })?;
+            // The name is kept as given: init moves an existing project path, so there is
+            // nothing to normalize against.
+            let (project_file, relative) = Self::resolve_entry(project_dir, file, false)?;
+            let relative = relative.as_path();
 
             // Neutralize path BEFORE creating vault file (e.g., .github → dot.github)
             let neutralized_relative = neutralize_path(relative);
@@ -925,6 +970,8 @@ impl SwapService {
                     )),
                 });
             }
+
+            self.refuse_dotname_collisions(&project_file)?;
 
             // Create parent dirs in vault
             self.fs
@@ -1759,26 +1806,7 @@ impl SwapService {
         let mut problems = Vec::new();
 
         for file in files {
-            let project_path = if file.is_absolute() {
-                sanitize_path(file)
-            } else {
-                sanitize_path(&project_dir.join(file))
-            };
-
-            let relative = project_path
-                .strip_prefix(project_dir)
-                .map_err(|_| ApplicationError::OperationFailed {
-                    context: format!(
-                        "file {} is not within project {}",
-                        project_path.display(),
-                        project_dir.display()
-                    ),
-                    source: Box::new(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "file not in project",
-                    )),
-                })?
-                .to_path_buf();
+            let (project_path, relative) = Self::resolve_entry(project_dir, file, true)?;
 
             let sentinel_path = match self.find_any_sentinel(&swap_dir, &relative) {
                 Some((_, host)) if host != hostname => {
