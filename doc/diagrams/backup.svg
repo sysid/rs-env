@@ -55,8 +55,8 @@
   <text class="path" x="44" y="100" text-anchor="start">vaults/myproject-abc123/</text>
   <rect class="row" x="44" y="110" width="480" height="30" rx="8"/>
   <text class="mono ink-muted" x="58" y="129.68" text-anchor="start" style="font-size: 13px">envs/local.env</text>
-  <rect class="bad" x="412" y="116" width="98" height="18" rx="9"/>
-  <text class="ink-bad strong" x="461" y="129" text-anchor="middle" style="font-size: 11px">gitignored</text>
+  <rect class="warn" x="412" y="116" width="98" height="18" rx="9"/>
+  <text class="ink-warn strong" x="461" y="129" text-anchor="middle" style="font-size: 11px">gitignored</text>
   <rect class="row" x="44" y="148" width="480" height="30" rx="8"/>
   <text class="mono " x="58" y="167.68" text-anchor="start" style="font-size: 13px">envs/local.env.a1b2c3d4.enc</text>
   <rect class="ok" x="412" y="154" width="98" height="18" rx="9"/>
@@ -75,11 +75,11 @@
   <text class="ink-ok strong" x="461" y="281" text-anchor="middle" style="font-size: 11px">committed</text>
   <path class="arrow" d="M544 174 L 689.0 174.0"/>
   <path class="head" d="M700 174 L 689.2 179.2 L 689.2 168.8 z"/>
-  <rect class="pill" x="563.55" y="134" width="116.89999999999999" height="28" rx="14"/>
-  <text class="pill-text" x="622" y="153" text-anchor="middle">commit --push</text>
+  <rect class="pill" x="545.65" y="134" width="160.7" height="28" rx="14"/>
+  <text class="pill-text" x="626" y="153" text-anchor="middle">vault commit --push</text>
   <path class="ok" d="M708 150 a 70 14 0 0 1 140 0 v 56 a 70 14 0 0 1 -140 0 z"/>
   <path class="ok" d="M708 150 a 70 14 0 0 0 140 0" style="fill: none"/>
   <text class="strong ink-ok" x="778" y="192" text-anchor="middle">remote</text>
   <text class="note" x="778" y="210" text-anchor="middle">your backup</text>
-  <text class="note" x="44" y="352" text-anchor="start">Plaintext never leaves the machine: the gitignore keeps it out, the pre-commit hook blocks stale ciphertext.</text>
+  <text class="note" x="44" y="352" text-anchor="start">Plaintext stays on this machine: .gitignore keeps it out of git, vault commit encrypts first.</text>
 </svg>
