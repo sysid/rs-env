@@ -2506,7 +2506,10 @@ fn given_no_vaults_when_swap_out_all_vaults_then_returns_empty() {
     let service = SwapService::new(fs, vault_service, settings);
 
     // Act
-    let results = service.swap_out_all_vaults(&vaults_dir).unwrap();
+    let results = service
+        .swap_out_all_vaults(&vaults_dir)
+        .unwrap()
+        .swapped_out;
 
     // Assert
     assert!(results.is_empty(), "should return empty when no vaults");
@@ -2538,7 +2541,10 @@ fn given_vault_with_swapped_files_when_swap_out_all_vaults_then_swaps_out() {
     assert_eq!(status_before.len(), 1, "should have one vault with swap");
 
     // Act
-    let results = service.swap_out_all_vaults(&vault_base).unwrap();
+    let results = service
+        .swap_out_all_vaults(&vault_base)
+        .unwrap()
+        .swapped_out;
 
     // Assert
     assert_eq!(results.len(), 1, "should process one vault");
@@ -2602,7 +2608,10 @@ fn given_multiple_vaults_when_swap_out_all_vaults_then_swaps_out_all() {
     assert_eq!(status_before.len(), 2, "should have two vaults with swaps");
 
     // Act
-    let results = service.swap_out_all_vaults(&vaults_dir).unwrap();
+    let results = service
+        .swap_out_all_vaults(&vaults_dir)
+        .unwrap()
+        .swapped_out;
 
     // Assert
     assert_eq!(results.len(), 2, "should process both vaults");
@@ -2734,7 +2743,10 @@ fn given_vault_with_stale_source_dir_when_swap_out_all_vaults_then_warns_and_ski
     let service = SwapService::new(fs, vault_service, settings);
 
     // Act - swap_out_all_vaults should gracefully handle stale sourceDir
-    let results = service.swap_out_all_vaults(&vaults_dir).unwrap();
+    let results = service
+        .swap_out_all_vaults(&vaults_dir)
+        .unwrap()
+        .swapped_out;
 
     // Assert - should return empty (skipped because can't swap without valid project)
     // but should NOT error
@@ -4960,4 +4972,89 @@ fn given_lock_of_another_host_when_swap_out_then_refuses_and_changes_nothing() {
         std::fs::read_to_string(project_dir.join("config.yml")).unwrap(),
         "local\n"
     );
+}
+
+// ============================================================
+// swap out --global: failures isolated per vault
+// ============================================================
+
+/// Projects `p0..p{count}` under one base dir, each with `notes.md` swapped in.
+fn swapped_in_fleet(
+    temp: &TempDir,
+    count: usize,
+) -> (PathBuf, Vec<PathBuf>, Vec<PathBuf>, SwapService) {
+    let settings = Arc::new(test_settings(temp.path().join("base")));
+    let vaults_dir = settings.vaults_dir();
+    std::fs::create_dir_all(&vaults_dir).unwrap();
+    let vault_service = VaultService::new(Arc::new(RealFileSystem), settings.clone());
+    let mut projects = Vec::new();
+    let mut vaults = Vec::new();
+    for i in 0..count {
+        let project = temp.path().join(format!("p{i}"));
+        std::fs::create_dir_all(&project).unwrap();
+        let vault = vault_service.init(&project, false).unwrap();
+        std::fs::create_dir_all(vault.path.join("swap")).unwrap();
+        std::fs::write(vault.path.join("swap/notes.md"), "override\n").unwrap();
+        projects.push(project);
+        vaults.push(vault.path);
+    }
+    let service = swap_service(settings);
+    for project in &projects {
+        service
+            .swap_in(project, &[PathBuf::from("notes.md")])
+            .unwrap();
+    }
+    (vaults_dir, projects, vaults, service)
+}
+
+#[test]
+fn given_sync_conflict_in_middle_vault_when_swap_out_all_vaults_then_others_out_and_failure_reported(
+) {
+    // Arrange
+    let temp = TempDir::new().unwrap();
+    let (vaults_dir, projects, vaults, service) = swapped_in_fleet(&temp, 3);
+    std::fs::write(vaults[1].join("swap/notes.md"), "pulled\n").unwrap();
+    let failing_id = vaults[1].file_name().unwrap().to_string_lossy().to_string();
+
+    // Act
+    let outcome = service.swap_out_all_vaults(&vaults_dir).unwrap();
+
+    // Assert
+    assert_eq!(outcome.swapped_out.len(), 2, "{:?}", outcome.swapped_out);
+    assert_eq!(outcome.failures.len(), 1, "{:?}", outcome.failures);
+    assert_eq!(outcome.failures[0].0, failing_id);
+    assert!(matches!(
+        outcome.failures[0].1,
+        ApplicationError::SyncConflict(_)
+    ));
+    for i in [0, 2] {
+        assert!(!projects[i].join("notes.md").exists(), "p{i} swapped out");
+    }
+    assert!(projects[1].join("notes.md").exists(), "p1 stays swapped in");
+    assert_eq!(service.status_all_vaults(&vaults_dir).unwrap().len(), 1);
+}
+
+#[test]
+fn given_lock_of_another_host_when_swap_out_all_vaults_then_skipped_without_failure() {
+    // Arrange: another machine's entry is not ours to swap out
+    let temp = TempDir::new().unwrap();
+    let (vaults_dir, projects, vaults, service) = swapped_in_fleet(&temp, 1);
+    service
+        .swap_out(&projects[0], &[PathBuf::from("notes.md")])
+        .unwrap();
+    std::fs::write(
+        vaults[0].join("swap/notes.md@@other-host@@rsenv_active"),
+        rsenv::application::swap_lock::SwapLock::new("a".repeat(64)).render(),
+    )
+    .unwrap();
+
+    // Act
+    let outcome = service.swap_out_all_vaults(&vaults_dir).unwrap();
+
+    // Assert
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert!(outcome.swapped_out.is_empty(), "{:?}", outcome.swapped_out);
+    assert!(vaults[0]
+        .join("swap/notes.md@@other-host@@rsenv_active")
+        .exists());
 }

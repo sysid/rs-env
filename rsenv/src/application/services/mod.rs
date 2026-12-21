@@ -17,7 +17,8 @@ pub use environment::{EnvHierarchy, EnvOutput, EnvironmentService, MultiParentFi
 pub use gitignore::{GitignoreDiff, GitignoreService, GitignoreStatus, VaultGitignoreStatus};
 pub use sops::{DecryptOutcome, DecryptReport, SopsService};
 pub use swap::{
-    is_binary, RecordedVault, SwapChange, SwapChangeKind, SwapDeletion, SwapEntryDiff, SwapService,
+    is_binary, GlobalSwapOut, RecordedVault, SwapChange, SwapChangeKind, SwapDeletion,
+    SwapEntryDiff, SwapService,
 };
 pub use swap_log::{LogOptions, SwapLogService};
 pub use vault::{GuardDeletion, VaultService};

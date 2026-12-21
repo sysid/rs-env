@@ -2547,21 +2547,31 @@ fn handle_swap(
                     }
                 }
 
-                let results = service.swap_out_all_vaults(&vault_base_dir).map_err(|e| {
+                let outcome = service.swap_out_all_vaults(&vault_base_dir).map_err(|e| {
                     rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(e))
                 })?;
+                let results = &outcome.swapped_out;
 
-                if results.is_empty() {
+                if results.is_empty() && outcome.failures.is_empty() {
                     output::info(&"No active swaps across all vaults");
-                } else {
+                } else if !results.is_empty() {
                     output::info(&format!("Swapped out files in {} vaults:", results.len()));
-                    for status in &results {
+                    for status in results {
                         output::detail(&format!(
                             "{}: {} files",
                             status.vault_id,
                             status.active_swaps.len()
                         ));
                     }
+                }
+                if !outcome.failures.is_empty() {
+                    return Err(rsenv::cli::CliError::VaultsFailed(
+                        outcome
+                            .failures
+                            .iter()
+                            .map(|(vault, e)| (vault.clone(), e.to_string()))
+                            .collect(),
+                    ));
                 }
                 Ok(())
             } else if files.is_empty() {

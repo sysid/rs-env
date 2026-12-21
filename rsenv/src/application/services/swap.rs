@@ -94,6 +94,15 @@ pub struct SwapEntryDiff {
     pub vault_changed: bool,
 }
 
+/// Result of `swap out --global`.
+#[derive(Debug, Default)]
+pub struct GlobalSwapOut {
+    /// Vaults whose entries (swapped in by this host) were swapped out
+    pub swapped_out: Vec<VaultSwapStatus>,
+    /// Vaults that failed, by vault directory name; each is left swapped in
+    pub failures: Vec<(String, ApplicationError)>,
+}
+
 /// A vault found under the vaults directory, with the project it records.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordedVault {
@@ -2116,12 +2125,10 @@ impl SwapService {
     /// # Arguments
     /// * `vault_base_dir` - Directory containing vaults
     ///
-    /// # Returns
-    /// Vec of VaultSwapStatus for vaults that were processed (had active swaps)
-    pub fn swap_out_all_vaults(
-        &self,
-        vault_base_dir: &Path,
-    ) -> ApplicationResult<Vec<VaultSwapStatus>> {
+    /// Only entries this host swapped in are touched: another machine's lock is not ours
+    /// to release. A failing vault (e.g. a sync conflict) is recorded and left swapped
+    /// in; the remaining vaults still proceed.
+    pub fn swap_out_all_vaults(&self, vault_base_dir: &Path) -> ApplicationResult<GlobalSwapOut> {
         debug!(
             "swap_out_all_vaults: vault_base_dir={}",
             vault_base_dir.display()
@@ -2132,12 +2139,19 @@ impl SwapService {
 
         if statuses.is_empty() {
             debug!("swap_out_all_vaults: no active swaps found");
-            return Ok(vec![]);
+            return Ok(GlobalSwapOut::default());
         }
 
-        let mut results = Vec::new();
+        let hostname = Self::get_hostname()?;
+        let mut outcome = GlobalSwapOut::default();
 
-        for status in statuses {
+        for mut status in statuses {
+            status
+                .active_swaps
+                .retain(|s| matches!(&s.state, SwapState::In { hostname: h } if *h == hostname));
+            if status.active_swaps.is_empty() {
+                continue;
+            }
             match &status.project_path {
                 Some(project_path) => {
                     let swapped_in: Vec<PathBuf> = status
@@ -2152,8 +2166,10 @@ impl SwapService {
                         status.vault_id
                     );
 
-                    self.swap_out(project_path, &swapped_in)?;
-                    results.push(status);
+                    match self.swap_out(project_path, &swapped_in) {
+                        Ok(_) => outcome.swapped_out.push(status),
+                        Err(e) => outcome.failures.push((status.vault_id.clone(), e)),
+                    }
                 }
                 None => {
                     // Project path is invalid/stale - can't swap out without valid project
@@ -2167,8 +2183,12 @@ impl SwapService {
             }
         }
 
-        debug!("swap_out_all_vaults: processed {} vaults", results.len());
-        Ok(results)
+        debug!(
+            "swap_out_all_vaults: {} swapped out, {} failed",
+            outcome.swapped_out.len(),
+            outcome.failures.len()
+        );
+        Ok(outcome)
     }
 
     /// Validate a `swap delete` and describe what it would remove. Changes nothing.
