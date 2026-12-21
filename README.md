@@ -2,12 +2,14 @@
 
 [![License: BSD-3-Clause](https://img.shields.io/badge/License-BSD--3--Clause-blue.svg)](https://opensource.org/licenses/BSD-3-Clause)
 
-# rsenv: my private workspace for every project
+# rsenv: private workspace for every project
 
 [Crate of the week 512](https://this-week-in-rust.org/blog/2023/09/13/this-week-in-rust-512)
 
-Some things belong to a project but must never be committed with it: env vars, secrets, your
-patched `docker-compose.yml`, personal notes. `rsenv` keeps them in a **vault** outside the repo,
+> Very opinionated solution to a common developer challenge.
+
+Some things belong to a project but must never be committed with it: E.g. env vars, secrets, 
+bespoke `docker-compose.yml`, personal notes. `rsenv` keeps them in a **vault** outside the repo,
 versioned and encrypted, and connects it to the project with a single symlink.
 
 ![Project and vault: .envrc is a symlink to the vault's dot.envrc](doc/diagrams/vault-link.svg)
@@ -57,12 +59,21 @@ which ciphertexts are stale, without needing your key:
 
 ![Content-addressed encryption: the plaintext hash is part of the .enc name](doc/diagrams/sops-hash.svg)
 
-All vaults live in one git repo (`~/.rsenv`):
+All vaults live in one git repo (`~/.rsenv`). `rsenv vault commit` encrypts before it commits,
+and refuses plaintext secrets:
 
 ```bash
 rsenv vault commit -a       # sync swapped-in files, encrypt, commit this project's vault
 rsenv vault commit --global -a   # every vault, one commit each
 ```
+
+![rsenv vault commit: sync, encrypt, stage, check, commit](doc/diagrams/encrypt-commit.svg)
+
+Encryption covers the files whose names match the configured patterns (default `*.env`,
+`*.envrc`); rsenv also writes those patterns into the vault repo's `.gitignore`, so their
+plaintext never reaches git. Any other file is committed as it is: give a guarded secret a
+pattern before you commit. Details:
+[SOPS Encryption](https://github.com/sysid/rs-env/wiki/SOPS-Encryption).
 
 ### Git worktrees
 

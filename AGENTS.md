@@ -27,6 +27,7 @@ Rust CLI that unifies hierarchical env-var management, file guarding (symlink-to
 ## Gitignore tiers
 - `<base_dir>/.gitignore` holds the global SOPS patterns; `<vault>/.gitignore` holds ONLY the vault `.rsenv.toml`'s own items (no defaults, no global copies), and git stacks the two. Vault `!x` MUST become a git un-ignore `!*.x`: omitting it would not lift the parent rule. Keep tier 2 a pure function of the vault file, so a global config change never fans out to every vault.
 - Local config is read ONLY from a discovered vault, never from the cwd: `sops --dir X` must not change behaviour depending on where it runs.
+- Both tiers are built from config FILES only (`Settings::load_global_only` plus the vault file), never from `RSENV__*` env overrides: an env override changes what is encrypted, not what is ignored.
 - A plain `--dir` repo (outside `<base_dir>`) has no parent `.gitignore`, so it gets ALL global patterns. `sops encrypt --dir` syncs it first only if an rsenv-managed section already exists (opt-in); never create or touch a foreign `.gitignore` otherwise.
 
 ## Gotchas
@@ -46,5 +47,6 @@ Rust CLI that unifies hierarchical env-var management, file guarding (symlink-to
 
 ## When in doubt
 - `README.md` has the conceptual diagrams for vault / swap / guard / SOPS.
+- The SVGs in `doc/diagrams/` are generated: edit `doc/diagrams/build.py` and run it, never the SVGs. The wiki embeds them via `raw.githubusercontent.com/.../main/`, so a new diagram shows there only after merge.
 - `CLAUDE.md` carries the project-specific style and TDD rules and points at the Rust styleguide.
 - Feature-level documentation lives in the GitHub wiki (`rs-env.wiki`).
