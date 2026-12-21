@@ -1256,7 +1256,10 @@ fn given_global_without_auto_when_vault_commit_then_usage_error() {
     // Assert: an editor cannot open once per vault in a sweep
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("--auto"), "must name the missing flag: {stderr}");
+    assert!(
+        stderr.contains("--auto"),
+        "must name the missing flag: {stderr}"
+    );
 }
 
 #[rstest]
