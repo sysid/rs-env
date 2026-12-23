@@ -388,6 +388,29 @@ fn given_plaintext_in_guarded_when_commit_then_aborts_without_committing() {
     );
 }
 
+/// A leftover in the index would go out with the next plain `git commit` in the vault repo.
+#[test]
+fn given_plaintext_in_guarded_when_commit_refused_then_nothing_stays_staged() {
+    // Arrange
+    let fx = setup(true);
+    std::fs::create_dir_all(fx.vault_path.join("guarded")).unwrap();
+    std::fs::write(fx.vault_path.join("guarded/db.cred"), "PASSWORD\n").unwrap();
+
+    // Act
+    let err = fx.service.commit(&fx.project_dir, &auto()).unwrap_err();
+
+    // Assert
+    assert!(
+        matches!(err, ApplicationError::UnencryptedVaultSecrets { .. }),
+        "{err}"
+    );
+    assert_eq!(
+        git(&fx.vault_base, &["diff", "--cached", "--name-only"]),
+        ""
+    );
+    assert!(fx.vault_path.join("guarded/db.cred").exists());
+}
+
 #[test]
 fn given_encrypted_file_in_guarded_when_commit_then_it_is_allowed() {
     // Arrange — .enc files are the whole point of the vault being committable.

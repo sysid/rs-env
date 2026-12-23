@@ -185,7 +185,16 @@ impl VaultCommitService {
         self.git(&vault_path, &["add", "-A", "."])?;
 
         let staged = self.staged_changes(&vault_path)?;
-        reject_plaintext_secrets(&staged)?;
+        if let Err(refusal) = reject_plaintext_secrets(&staged) {
+            // Left staged, the plaintext would go out with the next plain `git commit`.
+            if let Err(e) = self.git(&vault_path, &["reset", "-q", "--", "."]) {
+                output::warning(&format!(
+                    "Plaintext secrets are still staged in {}; unstage them with git reset: {e}",
+                    vault_path.display()
+                ));
+            }
+            return Err(refusal);
+        }
 
         if staged.is_empty() {
             debug!("commit: nothing staged in {}", vault_path.display());
