@@ -271,18 +271,18 @@ impl VaultCommitService {
 
         for recorded in self.swap.recorded_vaults(vault_base_dir) {
             let id = recorded.vault_id.clone();
-            match self.vault_of(&recorded.project_path) {
-                Some(path) if same_dir(&path, &recorded.vault_path) => {}
-                Some(_) | None => {
-                    output::warning(&format!(
-                        "Skipping vault {id}: its project {} is missing or no longer uses \
-                         it.\n  Fix: rsenv vault reconnect {}",
-                        recorded.project_path.display(),
-                        recorded.vault_path.join("dot.envrc").display()
-                    ));
-                    outcome.skipped.push(id);
-                    continue;
-                }
+            if !self
+                .vault_service
+                .is_used_by(&recorded.vault_path, &recorded.project_path)
+            {
+                output::warning(&format!(
+                    "Skipping vault {id}: its project {} is missing or no longer uses \
+                     it.\n  Fix: rsenv vault reconnect {}",
+                    recorded.project_path.display(),
+                    recorded.vault_path.join("dot.envrc").display()
+                ));
+                outcome.skipped.push(id);
+                continue;
             }
             let result = match self.for_vault(&recorded.vault_path) {
                 Ok(Some(service)) => service.commit(&recorded.project_path, &per_vault),
@@ -316,18 +316,6 @@ impl VaultCommitService {
             cmd: self.cmd.clone(),
             settings,
         }))
-    }
-
-    /// The vault a project directory uses, if it exists and has one.
-    fn vault_of(&self, project_dir: &Path) -> Option<PathBuf> {
-        if !project_dir.is_dir() {
-            return None;
-        }
-        self.vault_service
-            .get(project_dir)
-            .ok()
-            .flatten()
-            .map(|v| v.path)
     }
 
     // ============================================================
@@ -522,15 +510,6 @@ fn build_message(
         msg.push_str(&format!(" {} {}\n", change.status, change.path.display()));
     }
     msg
-}
-
-/// Compare directories by identity: recorded paths and resolved paths may differ by
-/// symlinks (`/tmp` vs `/private/tmp`).
-fn same_dir(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => a == b,
-    }
 }
 
 #[cfg(test)]

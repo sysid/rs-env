@@ -474,3 +474,114 @@ fn given_encrypted_guarded_dotfile_when_guard_list_then_project_path_listed_once
     let files: Vec<_> = stdout.lines().skip(1).map(str::trim).collect();
     assert_eq!(files, [".secretrc"], "{stdout}");
 }
+
+// ============================================================
+// vault list
+// ============================================================
+
+/// The line of `vault list` output that names `vault`.
+fn list_line(stdout: &str, vault: &Path) -> String {
+    let id = vault.file_name().unwrap().to_str().unwrap();
+    stdout
+        .lines()
+        .find(|l| l.contains(id))
+        .unwrap_or_else(|| panic!("{id} not listed:\n{stdout}"))
+        .to_string()
+}
+
+#[test]
+fn given_vault_in_every_state_when_vault_list_then_each_listed_with_state_and_summary() {
+    // Arrange - "gone" sorts before "proj", so the order below is by state, not by name
+    let home = home();
+    let (gone, moved) = project(&home, "gone");
+    fs::rename(&gone, home.root.join("elsewhere")).unwrap();
+    let (healthy, ok) = project(&home, "proj");
+    let (bare, unlinked) = project(&home, "bare");
+    fs::remove_file(bare.join(".envrc")).unwrap();
+    let unknown = home.root.join("base/vaults/lost-1a2b3c4d");
+    fs::create_dir_all(unknown.join("swap")).unwrap();
+    fs::create_dir_all(home.root.join("base/vaults/.claude")).unwrap();
+
+    // Act
+    let output = rsenv_ok(&home, &home.root, &["vault", "list"]);
+
+    // Assert
+    let stdout = text(&output.stdout);
+    for (vault, state) in [
+        (&ok, "ok"),
+        (&moved, "moved"),
+        (&unlinked, "unlinked"),
+        (&unknown, "unknown"),
+    ] {
+        let line = list_line(&stdout, vault);
+        assert_eq!(line.split_whitespace().next(), Some(state), "{line}");
+    }
+    assert!(list_line(&stdout, &ok).contains(healthy.to_str().unwrap()));
+    assert!(!stdout.contains(".claude"), "not a vault: {stdout}");
+    assert!(
+        stdout.find("proj-").unwrap() < stdout.find("gone-").unwrap(),
+        "problems come last: {stdout}"
+    );
+    assert_eq!(
+        stdout.lines().last(),
+        Some("4 vaults: 1 ok, 1 moved, 1 unlinked, 1 unknown"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn given_moved_project_when_vault_list_then_names_the_fix() {
+    // Arrange
+    let home = home();
+    let (project, vault) = project(&home, "before");
+    fs::rename(&project, home.root.join("after")).unwrap();
+
+    // Act
+    let output = rsenv_ok(&home, &home.root, &["vault", "list"]);
+
+    // Assert
+    let stdout = text(&output.stdout);
+    let fix = format!(
+        "rsenv vault reconnect {}",
+        vault.join("dot.envrc").display()
+    );
+    assert!(stdout.contains(&fix), "{stdout}");
+}
+
+#[test]
+fn given_one_entry_in_and_one_out_when_vault_list_then_both_are_counted() {
+    // Arrange
+    let home = home();
+    let (project, vault) = project(&home, "proj");
+    fs::write(project.join("one.yml"), "1\n").unwrap();
+    fs::write(project.join("two.yml"), "2\n").unwrap();
+    rsenv_ok(&home, &project, &["swap", "init", "one.yml", "two.yml"]);
+    rsenv_ok(&home, &project, &["swap", "in", "one.yml"]);
+
+    // Act
+    let output = rsenv_ok(&home, &home.root, &["vault", "list"]);
+
+    // Assert
+    let line = list_line(&text(&output.stdout), &vault);
+    assert!(line.contains("1 in, 1 out"), "{line}");
+}
+
+#[test]
+fn given_vault_list_check_then_silent_and_exit_code_tells_whether_all_are_ok() {
+    // Arrange
+    let home = home();
+    let (project, _) = project(&home, "before");
+
+    // Act
+    let healthy = rsenv(&home, &home.root, &["vault", "list", "--check"]);
+    fs::rename(&project, home.root.join("after")).unwrap();
+    let moved = rsenv(&home, &home.root, &["vault", "list", "--check"]);
+
+    // Assert
+    assert_eq!(healthy.status.code(), Some(0), "{healthy:?}");
+    assert_eq!(moved.status.code(), Some(1), "{moved:?}");
+    for output in [healthy, moved] {
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
+}

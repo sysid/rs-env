@@ -15,7 +15,7 @@ use rsenv::application::envrc::update_vars_section;
 use rsenv::application::services::{
     AttachItem, CommitOptions, DecryptOutcome, DecryptReport, EnvironmentService, GitignoreDiff,
     GitignoreService, ProjectCommit, SkipReason, SopsService, SwapService, VaultCommitService,
-    VaultService, WorktreeService,
+    VaultLinkState, VaultListing, VaultService, WorktreeService,
 };
 use rsenv::application::worktree::{borrowers, Borrower, Checkout};
 use rsenv::cli::args::{
@@ -836,6 +836,99 @@ fn handle_vault_reset(
     Ok(())
 }
 
+fn handle_vault_list(
+    vault_base_dir: &std::path::Path,
+    check: bool,
+    settings: &Settings,
+) -> rsenv::cli::CliResult<()> {
+    let fs = Arc::new(RealFileSystem);
+    let settings = Arc::new(settings.clone());
+    let vault_service = Arc::new(VaultService::new(fs.clone(), settings.clone()));
+    let vaults = SwapService::new(fs, vault_service, settings)
+        .list_vaults(vault_base_dir)
+        .map_err(|e| {
+            rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(e))
+        })?;
+
+    if check {
+        if vaults.iter().any(|v| v.state != VaultLinkState::Ok) {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if vaults.is_empty() {
+        output::info(&format!("No vaults in {}", vault_base_dir.display()));
+        return Ok(());
+    }
+
+    let project = |v: &VaultListing| match &v.project_path {
+        Some(p) => p.display().to_string(),
+        None => "-".to_string(),
+    };
+    let id_width = vaults.iter().map(|v| v.vault_id.len()).max().unwrap_or(0);
+    let project_width = vaults.iter().map(|v| project(v).len()).max().unwrap_or(0);
+    for v in &vaults {
+        // Pad before coloring: escape codes would count as width.
+        let state = format!("{:<8}", vault_state_name(v.state));
+        output::info(&format!(
+            "{}  {:<id_width$}  {:<project_width$}  {} in, {} out",
+            if v.state == VaultLinkState::Ok {
+                state.green()
+            } else {
+                state.red()
+            },
+            v.vault_id,
+            project(v),
+            v.swapped_in,
+            v.swapped_out
+        ));
+        let dot_envrc = v.vault_path.join("dot.envrc");
+        match v.state {
+            VaultLinkState::Ok => {}
+            VaultLinkState::Moved => output::detail(&format!(
+                "if it moved, run there: rsenv vault reconnect {}",
+                dot_envrc.display()
+            )),
+            VaultLinkState::Unlinked => output::detail(&format!(
+                "to use this vault, run in the project: rsenv vault reconnect {}",
+                dot_envrc.display()
+            )),
+            VaultLinkState::Unknown => output::detail(
+                &"`vault reset` leaves a vault like this: delete it if obsolete, else restore dot.envrc",
+            ),
+        }
+    }
+
+    let counts: Vec<String> = [
+        VaultLinkState::Ok,
+        VaultLinkState::Moved,
+        VaultLinkState::Unlinked,
+        VaultLinkState::Unknown,
+    ]
+    .into_iter()
+    .map(|state| (state, vaults.iter().filter(|v| v.state == state).count()))
+    .filter(|(_, n)| *n > 0)
+    .map(|(state, n)| format!("{n} {}", vault_state_name(state)))
+    .collect();
+    println!();
+    output::info(&format!(
+        "{} vault{}: {}",
+        vaults.len(),
+        if vaults.len() == 1 { "" } else { "s" },
+        counts.join(", ")
+    ));
+    Ok(())
+}
+
+fn vault_state_name(state: VaultLinkState) -> &'static str {
+    match state {
+        VaultLinkState::Ok => "ok",
+        VaultLinkState::Moved => "moved",
+        VaultLinkState::Unlinked => "unlinked",
+        VaultLinkState::Unknown => "unknown",
+    }
+}
+
 fn handle_vault_reconnect(
     envrc_path: std::path::PathBuf,
     project_dir: std::path::PathBuf,
@@ -1627,6 +1720,11 @@ fn handle_vault(
             require_main_checkout(&project_dir, |m| rerun_in(m, "vault reset"))?;
             handle_vault_reset(project_dir, settings)
         }
+        VaultCommands::List { check, vault_base } => handle_vault_list(
+            &vault_base.unwrap_or_else(|| settings.vaults_dir()),
+            check,
+            settings,
+        ),
         VaultCommands::Reconnect { envrc_path } => {
             let project_dir = project_dir_opt.unwrap_or_else(|| std::env::current_dir().unwrap());
             require_main_checkout(&project_dir, |m| {

@@ -320,6 +320,14 @@ impl VaultService {
         }))
     }
 
+    /// Whether `project_dir` exists and its `.envrc` leads to the vault at `vault_path`.
+    pub fn is_used_by(&self, vault_path: &Path, project_dir: &Path) -> bool {
+        self.get(project_dir)
+            .ok()
+            .flatten()
+            .is_some_and(|v| same_dir(&v.path, vault_path))
+    }
+
     /// Reconnect a project to its vault by re-creating the .envrc symlink.
     ///
     /// Use this when the .envrc symlink is deleted or when the project has moved.
@@ -1019,6 +1027,15 @@ export RSENV_VAULT={vault_var}
         }
 
         Err(ApplicationError::VaultNotInitialized(file.to_path_buf()))
+    }
+}
+
+/// Compare directories by identity: recorded paths and resolved paths may differ by
+/// symlinks (`/tmp` vs `/private/tmp`).
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
     }
 }
 

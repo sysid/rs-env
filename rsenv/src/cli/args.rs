@@ -624,6 +624,25 @@ pub enum VaultCommands {
         envrc_path: PathBuf,
     },
 
+    /// List every vault with its project and swap counts; find moved or deleted projects
+    ///
+    /// Works from any directory and changes nothing. States:
+    ///   ok         the project exists and its .envrc leads to the vault
+    ///   moved      nothing exists at the recorded project path (moved or deleted)
+    ///   unlinked   the project exists, but its .envrc does not lead to the vault
+    ///   unknown    no project is recorded: no dot.envrc with an rsenv section
+    /// Problems are listed last, each with its fix. "in" counts swapped-in entries on any
+    /// host, "out" swapped-out files.
+    #[command(verbatim_doc_comment)]
+    List {
+        /// Print nothing; exit 0 if every vault is ok, else 1
+        #[arg(long)]
+        check: bool,
+        /// Directory of vaults to list (default: <base_dir>/vaults)
+        #[arg(long, value_name = "DIR")]
+        vault_base: Option<PathBuf>,
+    },
+
     /// Commit this project's vault data to the vault repo
     ///
     /// Syncs the entries this host has swapped in first (`rsenv swap sync`), so the

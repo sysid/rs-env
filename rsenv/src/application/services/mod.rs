@@ -18,7 +18,7 @@ pub use gitignore::{GitignoreDiff, GitignoreService, GitignoreStatus, VaultGitig
 pub use sops::{DecryptOutcome, DecryptReport, SopsService};
 pub use swap::{
     is_binary, GlobalSwapOut, RecordedVault, SwapChange, SwapChangeKind, SwapDeletion,
-    SwapEntryDiff, SwapService,
+    SwapEntryDiff, SwapService, VaultLinkState, VaultListing,
 };
 pub use swap_log::{LogOptions, SwapLogService};
 pub use vault::{GuardDeletion, VaultService};

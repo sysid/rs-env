@@ -113,6 +113,34 @@ pub struct RecordedVault {
     pub project_path: PathBuf,
 }
 
+/// How a vault relates to its project, for `vault list`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum VaultLinkState {
+    /// The recorded project exists and its `.envrc` leads to this vault
+    Ok,
+    /// Nothing exists at the recorded project path: moved or deleted
+    Moved,
+    /// The recorded project exists, but its `.envrc` does not lead to this vault
+    Unlinked,
+    /// No `dot.envrc` with an rsenv section, so no project is recorded
+    Unknown,
+}
+
+/// One line of `vault list`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultListing {
+    /// Vault directory name (`<name>-<id>`)
+    pub vault_id: String,
+    pub vault_path: PathBuf,
+    /// Recorded project path; `None` if the state is `Unknown`
+    pub project_path: Option<PathBuf>,
+    pub state: VaultLinkState,
+    /// Swap entries swapped in, on any host
+    pub swapped_in: usize,
+    /// Swapped-out files
+    pub swapped_out: usize,
+}
+
 /// One validated entry of a `swap delete`: everything `apply_delete` needs, so the CLI
 /// can show the plan and ask before anything changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2082,6 +2110,50 @@ impl SwapService {
             })
             .filter(|dir| !recorded.iter().any(|r| r.vault_path == *dir))
             .collect()
+    }
+
+    /// Every vault directly under `vault_base_dir` with the state of its project: healthy
+    /// ones first, then the problems by kind; by name within each group.
+    pub fn list_vaults(&self, vault_base_dir: &Path) -> ApplicationResult<Vec<VaultListing>> {
+        let recorded = self
+            .recorded_vaults(vault_base_dir)
+            .into_iter()
+            .map(|r| (r.vault_path, Some(r.project_path)));
+        let unrecorded = self
+            .unrecorded_vaults(vault_base_dir)
+            .into_iter()
+            .map(|vault_path| (vault_path, None));
+
+        let mut listings = Vec::new();
+        for (vault_path, project_path) in recorded.chain(unrecorded) {
+            let state = match &project_path {
+                None => VaultLinkState::Unknown,
+                Some(p) if !self.fs.exists(p) => VaultLinkState::Moved,
+                Some(p) if self.vault_service.is_used_by(&vault_path, p) => VaultLinkState::Ok,
+                Some(_) => VaultLinkState::Unlinked,
+            };
+            // Only the counts are used, so any path does for a missing project.
+            let files =
+                self.status_impl(&vault_path, project_path.as_deref().unwrap_or(&vault_path))?;
+            let swapped_in = files
+                .iter()
+                .filter(|f| matches!(f.state, SwapState::In { .. }))
+                .count();
+            listings.push(VaultListing {
+                vault_id: vault_path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string(),
+                vault_path,
+                project_path,
+                state,
+                swapped_in,
+                swapped_out: files.len() - swapped_in,
+            });
+        }
+        listings.sort_by(|a, b| (a.state, &a.vault_id).cmp(&(b.state, &b.vault_id)));
+        Ok(listings)
     }
 
     /// Get swap status for all vaults in a base directory.
