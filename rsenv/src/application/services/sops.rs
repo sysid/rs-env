@@ -36,6 +36,16 @@ pub struct DecryptReport {
     pub failed: Vec<(PathBuf, String)>,
 }
 
+impl DecryptReport {
+    /// Add the outcome of another directory's decrypt.
+    pub fn merge(&mut self, other: DecryptReport) {
+        self.decrypted.extend(other.decrypted);
+        self.up_to_date.extend(other.up_to_date);
+        self.kept.extend(other.kept);
+        self.failed.extend(other.failed);
+    }
+}
+
 /// What decrypting one ciphertext did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum DecryptOutcome {
@@ -52,6 +62,8 @@ pub struct SopsService {
     fs: Arc<dyn FileSystem>,
     cmd: Arc<dyn CommandRunner>,
     settings: Arc<Settings>,
+    /// Directories that directory-wide runs skip, see [`Self::excluding`]
+    excluded: Vec<PathBuf>,
 }
 
 impl SopsService {
@@ -61,7 +73,33 @@ impl SopsService {
         cmd: Arc<dyn CommandRunner>,
         settings: Arc<Settings>,
     ) -> Self {
-        Self { fs, cmd, settings }
+        Self {
+            fs,
+            cmd,
+            settings,
+            excluded: Vec::new(),
+        }
+    }
+
+    /// The same service with other settings, e.g. those of one vault.
+    pub fn with_settings(&self, settings: Arc<Settings>) -> Self {
+        Self::new(self.fs.clone(), self.cmd.clone(), settings)
+    }
+
+    /// Skip `dirs` in directory-wide runs: vaults with a config of their own, which need
+    /// other patterns and possibly another key.
+    pub fn excluding(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.excluded = dirs;
+        self
+    }
+
+    /// All files below `dir`, without the excluded directories.
+    fn files_below<'a>(&'a self, dir: &Path) -> impl Iterator<Item = walkdir::DirEntry> + 'a {
+        WalkDir::new(dir)
+            .into_iter()
+            .filter_entry(|e| !self.excluded.iter().any(|x| x == e.path()))
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_file())
     }
 
     /// Collect files matching extensions OR exact filenames.
@@ -91,11 +129,7 @@ impl SopsService {
         );
         let mut files = Vec::new();
 
-        for entry in WalkDir::new(dir)
-            .into_iter()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_file())
-        {
+        for entry in self.files_below(dir) {
             let path = entry.path();
             let file_name = path
                 .file_name()
@@ -127,11 +161,7 @@ impl SopsService {
     fn find_encrypted_files(&self, dir: &Path) -> ApplicationResult<HashMap<String, Vec<PathBuf>>> {
         let mut result: HashMap<String, Vec<PathBuf>> = HashMap::new();
 
-        for entry in WalkDir::new(dir)
-            .into_iter()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_file())
-        {
+        for entry in self.files_below(dir) {
             let path = entry.path();
             let filename = match path.file_name().and_then(|n| n.to_str()) {
                 Some(f) => f,

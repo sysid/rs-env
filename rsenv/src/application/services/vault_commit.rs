@@ -21,7 +21,7 @@ use tracing::{debug, instrument};
 use crate::application::error::{ApplicationError, ApplicationResult};
 use crate::application::services::{SopsService, SwapService, VaultService};
 use crate::cli::output;
-use crate::config::Settings;
+use crate::config::{vault_config_path, Settings};
 use crate::infrastructure::traits::CommandRunner;
 
 /// Options for a vault commit.
@@ -251,7 +251,9 @@ impl VaultCommitService {
     /// Commit every vault under `vault_base_dir`, one commit per vault with changes.
     ///
     /// Each vault is committed through its recorded project exactly like [`Self::commit`]
-    /// (sync, encrypt, commit), so swapped-in entries are captured. A failing vault is
+    /// (sync, encrypt, commit), so swapped-in entries are captured. A vault with a config of
+    /// its own is encrypted with that config, the others with `self.settings`, which must
+    /// therefore not include the config of the vault the run starts in. A failing vault is
     /// reported and left uncommitted while the others proceed; `opts.push` pushes once at
     /// the end, and only if nothing failed. Does not depend on the current directory.
     /// `opts.auto` must be set: an editor cannot open once per vault in a sweep.
@@ -282,7 +284,12 @@ impl VaultCommitService {
                     continue;
                 }
             }
-            match self.commit(&recorded.project_path, &per_vault) {
+            let result = match self.for_vault(&recorded.vault_path) {
+                Ok(Some(service)) => service.commit(&recorded.project_path, &per_vault),
+                Ok(None) => self.commit(&recorded.project_path, &per_vault),
+                Err(e) => Err(e),
+            };
+            match result {
                 Ok(result) if result.commit.is_some() => outcome.committed.push((id, result)),
                 Ok(_) => debug!("commit_global: {id} has nothing to commit"),
                 Err(e) => outcome.failures.push((id, e)),
@@ -294,6 +301,21 @@ impl VaultCommitService {
             outcome.pushed = true;
         }
         Ok(outcome)
+    }
+
+    /// This service with the settings of a vault that has a config of its own, else `None`.
+    fn for_vault(&self, vault_path: &Path) -> ApplicationResult<Option<Self>> {
+        if !vault_config_path(vault_path).exists() {
+            return Ok(None);
+        }
+        let settings = Arc::new(Settings::load(Some(vault_path))?);
+        Ok(Some(Self {
+            swap: self.swap.clone(),
+            vault_service: self.vault_service.clone(),
+            sops: Arc::new(self.sops.with_settings(settings.clone())),
+            cmd: self.cmd.clone(),
+            settings,
+        }))
     }
 
     /// The vault a project directory uses, if it exists and has one.

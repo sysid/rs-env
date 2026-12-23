@@ -218,3 +218,161 @@ fn given_dangling_link_to_another_vault_when_reconnect_then_refused() {
     assert!(envrc.is_symlink());
     assert_eq!(source_dir_line(&vault), before);
 }
+
+// ============================================================
+// --global applies each vault's own config
+// ============================================================
+
+/// Vault config with `cred` as an additional encryption pattern, and a matching secret.
+fn vault_with_cred_pattern(vault: &Path) -> PathBuf {
+    fs::write(
+        vault.join(".rsenv.toml"),
+        "[sops]\nfile_extensions_enc = [\"cred\"]\n",
+    )
+    .unwrap();
+    let secret = vault.join("guarded/db.cred");
+    fs::write(&secret, "password\n").unwrap();
+    secret
+}
+
+/// The pre-commit hook of the vault repo runs exactly this check from the base dir.
+#[test]
+fn given_secret_matching_only_vault_config_when_status_global_check_then_exit_1() {
+    // Arrange
+    let home = home();
+    let (_, vault) = project(&home, "proj");
+    let base = home.root.join("base");
+    rsenv_ok(&home, &base, &["sops", "status", "--global", "--check"]);
+    vault_with_cred_pattern(&vault);
+
+    // Act
+    let output = rsenv(&home, &base, &["sops", "status", "--global", "--check"]);
+
+    // Assert
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+}
+
+#[test]
+fn given_vault_pattern_when_status_global_from_that_project_then_other_vaults_unaffected() {
+    // Arrange - both vaults hold a *.cred file, only one declares the pattern
+    let home = home();
+    let (project_a, vault_a) = project(&home, "a");
+    let (_, vault_b) = project(&home, "b");
+    let secret_a = vault_with_cred_pattern(&vault_a);
+    let plain_b = vault_b.join("guarded/db.cred");
+    fs::write(&plain_b, "not declared secret\n").unwrap();
+
+    // Act
+    let output = rsenv_ok(&home, &project_a, &["sops", "status", "--global"]);
+
+    // Assert
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains(secret_a.to_str().unwrap()), "{stdout}");
+    assert!(!stdout.contains(plain_b.to_str().unwrap()), "{stdout}");
+    assert!(
+        stdout.contains("Summary: 0 current, 0 orphaned, 1 pending, 0 stale"),
+        "each file counts once: {stdout}"
+    );
+}
+
+/// Unreadable config means unknown patterns: the check must not pass.
+#[test]
+fn given_broken_vault_config_when_status_global_check_then_fails() {
+    // Arrange
+    let home = home();
+    let (_, vault) = project(&home, "proj");
+    fs::write(vault.join(".rsenv.toml"), "[sops\n").unwrap();
+
+    // Act
+    let output = rsenv(
+        &home,
+        &home.root,
+        &["sops", "status", "--global", "--check"],
+    );
+
+    // Assert
+    assert!(!output.status.success(), "{output:?}");
+}
+
+#[test]
+fn given_vault_pattern_when_commit_global_from_elsewhere_then_secret_is_encrypted_and_committed() {
+    // Arrange - a stand-in for sops: "encrypts" by copying to --output
+    let home = home();
+    let (_, vault) = project(&home, "proj");
+    vault_with_cred_pattern(&vault);
+    fs::write(vault.join(".gitignore"), "*.cred\n").unwrap();
+    let base = home.root.join("base");
+    fs::write(base.join(".gitignore"), "*.env\n*.envrc\n").unwrap();
+    for args in [
+        &["init", "-q", "--template="][..],
+        &["config", "user.name", "Test"][..],
+        &["config", "user.email", "test@example.com"][..],
+        &["config", "commit.gpgsign", "false"][..],
+    ] {
+        let status = Command::new("git").arg("-C").arg(&base).args(args).status();
+        assert!(status.unwrap().success());
+    }
+    let bin = home.root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let sops = bin.join("sops");
+    fs::write(
+        &sops,
+        "#!/bin/sh\nwhile [ $# -gt 1 ]; do\n  [ \"$1\" = --output ] && out=$2\n  shift\ndone\ncp \"$1\" \"$out\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&sops, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    // Act
+    let output = Command::new(env!("CARGO_BIN_EXE_rsenv"))
+        .args(["vault", "commit", "--global", "-a"])
+        .current_dir(&home.root)
+        .env("HOME", home.root.join("home"))
+        .env_remove("XDG_CONFIG_HOME")
+        .env("RSENV__SOPS__GPG_KEY", "test-key")
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        )
+        .output()
+        .unwrap();
+
+    // Assert
+    assert!(output.status.success(), "{output:?}");
+    let files = Command::new("git")
+        .arg("-C")
+        .arg(&base)
+        .args(["ls-files"])
+        .output()
+        .unwrap();
+    let files = text(&files.stdout);
+    assert!(files.contains("guarded/db.cred."), "no ciphertext: {files}");
+    assert!(!files.contains("guarded/db.cred\n"), "plaintext: {files}");
+}
+
+#[test]
+fn given_vault_base_when_commit_global_then_that_directory_is_used() {
+    // Arrange - an unreachable vault, so the run names the directory it looked at
+    let home = home();
+    let other = home.root.join("other-vaults");
+    let lost = other.join("lost-1a2b3c4d");
+    fs::create_dir_all(lost.join("swap")).unwrap();
+
+    // Act
+    let output = rsenv(
+        &home,
+        &home.root,
+        &[
+            "vault",
+            "commit",
+            "--global",
+            "-a",
+            "--vault-base",
+            other.to_str().unwrap(),
+        ],
+    );
+
+    // Assert
+    assert!(output.status.success(), "{output:?}");
+    let stderr = text(&output.stderr);
+    assert!(stderr.contains(lost.to_str().unwrap()), "{stderr}");
+}

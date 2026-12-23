@@ -169,7 +169,7 @@ pub enum Commands {
     /// Scope of encrypt/decrypt/clean/status:
     ///   (default)   the project's vault
     ///   --dir DIR   any directory, e.g. a secrets repo outside the base dir
-    ///   --global    every vault under <base_dir>/vaults
+    ///   --global    every vault under <base_dir>/vaults, each with its own vault config
     #[command(verbatim_doc_comment)]
     Sops {
         #[command(subcommand)]
@@ -642,6 +642,9 @@ pub enum VaultCommands {
         /// Commit every vault, not just this project's (requires -a)
         #[arg(short, long, requires = "auto")]
         global: bool,
+        /// Directory of vaults to use with --global (default: <base_dir>/vaults)
+        #[arg(long, requires = "global", value_name = "DIR")]
+        vault_base: Option<PathBuf>,
         /// Push the vault repo after committing
         #[arg(long)]
         push: bool,
