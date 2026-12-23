@@ -1521,10 +1521,18 @@ fn resolve_sops_dir(
     }
 }
 
-/// `rsenv vault commit` — commit this project's vault data.
-///
-/// Deliberately does NOT swap: it requires the project to be swapped out already, so that
-/// swapping stays an explicit user action (and their direnv reload stays in the loop).
+/// Name the vaults a `--global` command cannot reach, instead of passing over them silently.
+fn warn_unrecorded_vaults(service: &SwapService, vault_base_dir: &std::path::Path) {
+    for vault in service.unrecorded_vaults(vault_base_dir) {
+        output::warning(&format!(
+            "Skipping vault {}: its project is unknown, because dot.envrc is missing or has \
+             no rsenv section.\n  `vault reset` leaves a vault like this: delete it if obsolete, else restore dot.envrc",
+            vault.display()
+        ));
+    }
+}
+
+/// `rsenv vault <command>`.
 fn handle_vault(
     command: VaultCommands,
     project_dir_opt: Option<std::path::PathBuf>,
@@ -1580,8 +1588,13 @@ fn handle_vault(
                 cmd.clone(),
                 settings.clone(),
             ));
-            let commit_service =
-                VaultCommitService::new(swap_service, vault_service, sops, cmd, settings.clone());
+            let commit_service = VaultCommitService::new(
+                swap_service.clone(),
+                vault_service,
+                sops,
+                cmd,
+                settings.clone(),
+            );
             let opts = CommitOptions {
                 auto,
                 push,
@@ -1589,6 +1602,7 @@ fn handle_vault(
             };
 
             if global {
+                warn_unrecorded_vaults(&swap_service, &settings.vaults_dir());
                 let outcome = commit_service
                     .commit_global(&settings.vaults_dir(), &opts)
                     .map_err(|e| {
@@ -2521,6 +2535,7 @@ fn handle_swap(
             if global {
                 // Global: swap out all vaults
                 let vault_base_dir = vault_base.unwrap_or_else(|| settings.vaults_dir());
+                warn_unrecorded_vaults(&service, &vault_base_dir);
 
                 // Runs unattended, so it warns instead of refusing: a refusal would
                 // silently skip a vault, dangling links revive on the next swap-in.
@@ -2653,6 +2668,7 @@ fn handle_swap(
                     return Ok(());
                 }
 
+                warn_unrecorded_vaults(&service, &vault_base_dir);
                 if statuses.is_empty() {
                     output::info(&"No active swaps across all vaults");
                 } else {

@@ -479,6 +479,10 @@ pub enum SwapCommands {
     },
 
     /// Show which swap entries are swapped in, and on which host
+    ///
+    /// With --global, also warns about vaults whose project no longer exists or is
+    /// unknown (no dot.envrc with an rsenv section); --global commands skip those.
+    #[command(verbatim_doc_comment)]
     Status {
         /// Show absolute paths (relative paths are default)
         #[arg(long)]

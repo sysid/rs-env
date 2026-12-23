@@ -2040,16 +2040,6 @@ impl SwapService {
         Ok(processed)
     }
 
-    /// Get swap status for all vaults in a base directory.
-    ///
-    /// Scans for vault directories (those containing `dot.envrc`) and
-    /// reports any files currently swapped in.
-    ///
-    /// # Arguments
-    /// * `vault_base_dir` - Directory containing vaults
-    ///
-    /// # Returns
-    /// Vec of VaultSwapStatus for vaults with active swaps (empty vec if all clean)
     /// Every vault directly under `vault_base_dir` with readable rsenv metadata, and the
     /// project directory it records (`sourceDir`, not checked for existence).
     pub fn recorded_vaults(&self, vault_base_dir: &Path) -> Vec<RecordedVault> {
@@ -2090,6 +2080,39 @@ impl SwapService {
         found
     }
 
+    /// Vaults directly under `vault_base_dir` that [`Self::recorded_vaults`] cannot
+    /// return: vault data, but no `dot.envrc` with an rsenv section, so nothing says which
+    /// project they belong to. Directories without vault data (`.claude/`, say) are not
+    /// vaults and are left out.
+    pub fn unrecorded_vaults(&self, vault_base_dir: &Path) -> Vec<PathBuf> {
+        let recorded = self.recorded_vaults(vault_base_dir);
+        WalkDir::new(vault_base_dir)
+            .min_depth(1)
+            .max_depth(1)
+            .sort_by_file_name()
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_dir())
+            .map(|e| e.into_path())
+            .filter(|dir| {
+                ["dot.envrc", "envs", "guarded", "swap"]
+                    .iter()
+                    .any(|name| self.fs.exists(&dir.join(name)))
+            })
+            .filter(|dir| !recorded.iter().any(|r| r.vault_path == *dir))
+            .collect()
+    }
+
+    /// Get swap status for all vaults in a base directory.
+    ///
+    /// Scans for vault directories (those containing `dot.envrc`) and
+    /// reports any files currently swapped in.
+    ///
+    /// # Arguments
+    /// * `vault_base_dir` - Directory containing vaults
+    ///
+    /// # Returns
+    /// Vec of VaultSwapStatus for vaults with active swaps (empty vec if all clean)
     pub fn status_all_vaults(
         &self,
         vault_base_dir: &Path,
