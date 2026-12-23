@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 430" width="880" height="430" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 372" width="880" height="372" role="img" aria-labelledby="t d">
   <title id="t">Swap in and swap out</title>
-  <desc id="d">Swapped out, the project has the official file and the vault holds your dev version. Swap in copies the dev version into the project, backs up the official file and writes a host lock. Swap sync and vault commit copy your edits into the vault copy; swap out syncs, then restores the official file.</desc>
+  <desc id="d">Before: the project has the team&#x27;s compose.yml, the vault has yours. After rsenv swap in, the project has your version and the team&#x27;s is parked in the vault. After rsenv swap out, the team&#x27;s version is back untouched and your edits are saved in the vault.</desc>
   <style>
     :root {
       --bg: #ffffff; --ink: #1f2328; --muted: #59636e; --row: #f6f8fa;
@@ -48,43 +48,54 @@
     .pill-text { font-size: 13px; font-weight: 600; fill: var(--link); }
     .strike { text-decoration: line-through; }
   </style>
-  <rect class="bg" x="0" y="0" width="880" height="430" rx="12"/>
-  <rect class="proj" x="24" y="24" width="300" height="350" rx="14"/>
-  <text class="title ink-proj" x="44" y="56" text-anchor="start">Swapped out</text>
-  <text class="path" x="44" y="76" text-anchor="start">normal state</text>
-  <text class="path" x="44" y="100" text-anchor="start">project/</text>
-  <rect class="row" x="44" y="108" width="260" height="44" rx="8"/>
-  <text class="mono" x="58" y="127" text-anchor="start" style="font-size: 13px">docker-compose.yml</text>
-  <text class="note" x="58" y="144" text-anchor="start">official version</text>
-  <text class="path" x="44" y="184" text-anchor="start">vault/swap/</text>
-  <rect class="vault" x="44" y="192" width="260" height="44" rx="8"/>
-  <text class="mono" x="58" y="211" text-anchor="start" style="font-size: 13px">docker-compose.yml</text>
-  <text class="note" x="58" y="228" text-anchor="start">your dev version</text>
-  <text class="note" x="44" y="340" text-anchor="start">git sees the official file</text>
-  <rect class="ok" x="456" y="24" width="400" height="350" rx="14"/>
-  <text class="title ink-ok" x="476" y="56" text-anchor="start">Swapped in</text>
-  <text class="path" x="476" y="76" text-anchor="start">working</text>
-  <text class="path" x="476" y="100" text-anchor="start">project/</text>
-  <rect class="vault" x="476" y="108" width="360" height="44" rx="8"/>
-  <text class="mono" x="490" y="127" text-anchor="start" style="font-size: 13px">docker-compose.yml</text>
-  <text class="note" x="490" y="144" text-anchor="start">a copy of your dev version, edited here</text>
-  <text class="path" x="476" y="184" text-anchor="start">vault/swap/</text>
-  <rect class="vault" x="476" y="192" width="360" height="44" rx="8"/>
-  <text class="mono" x="490" y="211" text-anchor="start" style="font-size: 13px">docker-compose.yml</text>
-  <text class="note" x="490" y="228" text-anchor="start">vault copy: what swap sync / vault commit update</text>
-  <rect class="row" x="476" y="242" width="360" height="44" rx="8"/>
-  <text class="mono" x="490" y="261" text-anchor="start" style="font-size: 13px">docker-compose.yml.rsenv_original</text>
-  <text class="note" x="490" y="278" text-anchor="start">backup of the official version</text>
-  <rect class="warn" x="476" y="292" width="360" height="44" rx="8"/>
-  <text class="mono" x="490" y="311" text-anchor="start" style="font-size: 12px">docker-compose.yml@@HOST@@rsenv_active</text>
-  <text class="note" x="490" y="328" text-anchor="start">lock: which host, vault copy hash</text>
-  <path class="arrow" d="M324 110 L 445.0 110.0"/>
-  <path class="head" d="M456 110 L 445.2 115.2 L 445.2 104.8 z"/>
-  <rect class="pill" x="331.55" y="74" width="116.89999999999999" height="28" rx="14"/>
-  <text class="pill-text" x="390" y="93" text-anchor="middle">rsenv swap in</text>
-  <path class="arrow" d="M456 230 L 335.0 230.0"/>
-  <path class="head" d="M324 230 L 334.8 224.8 L 334.8 235.2 z"/>
-  <rect class="pill" x="327.9" y="238" width="124.2" height="28" rx="14"/>
-  <text class="pill-text" x="390" y="257" text-anchor="middle">rsenv swap out</text>
-  <text class="note" x="440" y="406" text-anchor="middle">Swap out syncs your edits into the vault copy, then restores the official file.</text>
+  <rect class="bg" x="0" y="0" width="880" height="372" rx="12"/>
+  <rect class="proj" x="24" y="62" width="244" height="290" rx="14"/>
+  <text class="title ink-proj" x="44" y="94" text-anchor="start">Before</text>
+  <text class="path" x="44" y="114" text-anchor="start">swapped out</text>
+  <text class="note" x="40" y="142" text-anchor="start">in the project</text>
+  <rect class="row" x="40" y="150" width="212" height="44" rx="8"/>
+  <text class="mono" x="54" y="169" text-anchor="start" style="font-size: 13px">compose.yml</text>
+  <text class="note" x="54" y="186" text-anchor="start">the team&#x27;s version</text>
+  <text class="note" x="40" y="220" text-anchor="start">in your vault</text>
+  <rect class="vault" x="40" y="228" width="212" height="44" rx="8"/>
+  <text class="mono" x="54" y="247" text-anchor="start" style="font-size: 12px">compose.yml</text>
+  <text class="note" x="54" y="264" text-anchor="start">your version</text>
+  <text class="note strong" x="40" y="340" text-anchor="start">git status: clean</text>
+  <rect class="ok" x="318" y="62" width="244" height="290" rx="14"/>
+  <text class="title ink-ok" x="338" y="94" text-anchor="start">While you work</text>
+  <text class="path" x="338" y="114" text-anchor="start">swapped in</text>
+  <text class="note" x="334" y="142" text-anchor="start">in the project</text>
+  <rect class="vault" x="334" y="150" width="212" height="44" rx="8"/>
+  <text class="mono" x="348" y="169" text-anchor="start" style="font-size: 13px">compose.yml</text>
+  <text class="note" x="348" y="186" text-anchor="start">your version: run it, edit it</text>
+  <text class="note" x="334" y="220" text-anchor="start">in your vault</text>
+  <rect class="vault" x="334" y="228" width="212" height="44" rx="8"/>
+  <text class="mono" x="348" y="247" text-anchor="start" style="font-size: 12px">compose.yml</text>
+  <text class="note" x="348" y="264" text-anchor="start">your version</text>
+  <rect class="row" x="334" y="277" width="212" height="44" rx="8"/>
+  <text class="mono" x="348" y="296" text-anchor="start" style="font-size: 12px">compose.yml.rsenv_original</text>
+  <text class="note" x="348" y="313" text-anchor="start">the team&#x27;s version, parked</text>
+  <text class="note strong" x="334" y="340" text-anchor="start">git status: modified</text>
+  <rect class="proj" x="612" y="62" width="244" height="290" rx="14"/>
+  <text class="title ink-proj" x="632" y="94" text-anchor="start">Afterwards</text>
+  <text class="path" x="632" y="114" text-anchor="start">swapped out</text>
+  <text class="note" x="628" y="142" text-anchor="start">in the project</text>
+  <rect class="row" x="628" y="150" width="212" height="44" rx="8"/>
+  <text class="mono" x="642" y="169" text-anchor="start" style="font-size: 13px">compose.yml</text>
+  <text class="note" x="642" y="186" text-anchor="start">the team&#x27;s version, untouched</text>
+  <text class="note" x="628" y="220" text-anchor="start">in your vault</text>
+  <rect class="vault" x="628" y="228" width="212" height="44" rx="8"/>
+  <text class="mono" x="642" y="247" text-anchor="start" style="font-size: 12px">compose.yml</text>
+  <text class="note" x="642" y="264" text-anchor="start">your version, with today&#x27;s edits</text>
+  <text class="note strong" x="628" y="340" text-anchor="start">git status: clean</text>
+  <rect class="pill" x="234.55" y="16" width="116.89999999999999" height="28" rx="14"/>
+  <text class="pill-text" x="293" y="35" text-anchor="middle">rsenv swap in</text>
+  <path class="arrow" d="M293 44 V 172"/>
+  <path class="arrow" d="M268 172 L 307.0 172.0"/>
+  <path class="head" d="M318 172 L 307.2 177.2 L 307.2 166.8 z"/>
+  <rect class="pill" x="524.9" y="16" width="124.2" height="28" rx="14"/>
+  <text class="pill-text" x="587" y="35" text-anchor="middle">rsenv swap out</text>
+  <path class="arrow" d="M587 44 V 172"/>
+  <path class="arrow" d="M562 172 L 601.0 172.0"/>
+  <path class="head" d="M612 172 L 601.2 177.2 L 601.2 166.8 z"/>
 </svg>

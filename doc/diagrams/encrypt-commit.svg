@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 530" width="880" height="530" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 538" width="880" height="538" role="img" aria-labelledby="t d">
   <title id="t">What rsenv vault commit does</title>
   <desc id="d">Five steps: 1 sync swapped-in entries into the vault; 2 encrypt every file matching the patterns that is new or changed, writing name.hash.enc and deleting the old ciphertext; 3 git add, where .gitignore drops matching plaintext; 4 refuse if a non-.enc file in envs, guarded or dot.envrc is staged; 5 commit only this vault. A plain git commit skips steps 1, 2 and 4.</desc>
   <style>
@@ -48,7 +48,7 @@
     .pill-text { font-size: 13px; font-weight: 600; fill: var(--link); }
     .strike { text-decoration: line-through; }
   </style>
-  <rect class="bg" x="0" y="0" width="880" height="530" rx="12"/>
+  <rect class="bg" x="0" y="0" width="880" height="538" rx="12"/>
   <text class="mono strong" x="24" y="40" text-anchor="start" style="font-size: 16px">rsenv vault commit -a</text>
   <text class="note" x="232" y="40" text-anchor="start">encrypt_on_commit = true (default); --no-encrypt skips step 2 once</text>
   <rect class="row" x="24" y="64" width="832" height="72" rx="12"/>
@@ -103,6 +103,6 @@
   <text class="note" x="88" y="446" text-anchor="start">git commit -- &lt;vault&gt;: only this vault,</text>
   <text class="note" x="88" y="462" text-anchor="start">message records the project&#x27;s HEAD</text>
   <text class="mono " x="430" y="441.0" text-anchor="start" style="font-size: 12px">vault(myproject): checkpoint @ a3bddf6</text>
-  <text class="note" x="24" y="490" text-anchor="start">With --push the vault repo is pushed after the commit.</text>
-  <text class="note strong ink-bad" x="24" y="510" text-anchor="start">A plain git commit in ~/.rsenv skips steps 1, 2 and 4: only .gitignore and the pre-commit hook guard it.</text>
+  <text class="note" x="24" y="498" text-anchor="start">With --push the vault repo is pushed after the commit.</text>
+  <text class="note strong ink-bad" x="24" y="518" text-anchor="start">A plain git commit in ~/.rsenv skips steps 1, 2 and 4: only .gitignore and the pre-commit hook guard it.</text>
 </svg>

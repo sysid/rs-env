@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 448" width="880" height="448" role="img" aria-labelledby="t d">
+  <title id="t">rsenv: a private layer on top of the repo</title>
+  <desc id="d">The working directory combines two sources. From the repo: src. From your vault: your version of compose.yml and your notes directory through swap, .env through guard, and environment variables through direnv. The vault is versioned in your own private git repo, with secrets encrypted.</desc>
+  <style>
+    :root {
+      --bg: #ffffff; --ink: #1f2328; --muted: #59636e; --row: #f6f8fa;
+      --proj: #0969da; --proj-bg: #ddf4ff; --proj-line: #54aeff;
+      --vault: #8250df; --vault-bg: #fbefff; --vault-line: #c297ff;
+      --ok: #1a7f37; --ok-bg: #dafbe1; --ok-line: #4ac26b;
+      --warn: #9a6700; --warn-bg: #fff8c5; --warn-line: #d4a72c;
+      --bad: #cf222e; --bad-bg: #ffebe9; --bad-line: #ff8182;
+      --link: #bf3989;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0d1117; --ink: #e6edf3; --muted: #9198a1; --row: #161b22;
+        --proj: #4493f8; --proj-bg: #0c2d6b; --proj-line: #1f6feb;
+        --vault: #ab7df8; --vault-bg: #271052; --vault-line: #8957e5;
+        --ok: #3fb950; --ok-bg: #033a16; --ok-line: #238636;
+        --warn: #d29922; --warn-bg: #3b2300; --warn-line: #9e6a03;
+        --bad: #f85149; --bad-bg: #490202; --bad-line: #da3633;
+        --link: #f778ba;
+      }
+    }
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: var(--ink); font-size: 13px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .title { font-size: 17px; font-weight: 600; }
+    .path { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; fill: var(--muted); }
+    .note { font-size: 12px; fill: var(--muted); }
+    .strong { font-weight: 600; }
+    .bg { fill: var(--bg); }
+    .row { fill: var(--row); }
+    .proj { fill: var(--proj-bg); stroke: var(--proj-line); stroke-width: 1.5; }
+    .vault { fill: var(--vault-bg); stroke: var(--vault-line); stroke-width: 1.5; }
+    .ok { fill: var(--ok-bg); stroke: var(--ok-line); stroke-width: 1.5; }
+    .warn { fill: var(--warn-bg); stroke: var(--warn-line); stroke-width: 1.5; }
+    .bad { fill: var(--bad-bg); stroke: var(--bad-line); stroke-width: 1.5; }
+    .ink-proj { fill: var(--proj); } .ink-vault { fill: var(--vault); } .ink-ok { fill: var(--ok); }
+    .ink-warn { fill: var(--warn); } .ink-bad { fill: var(--bad); } .ink-link { fill: var(--link); }
+    .ink-muted { fill: var(--muted); }
+    .line { stroke: var(--muted); stroke-width: 1.5; fill: none; }
+    .arrow { stroke: var(--link); stroke-width: 2.5; fill: none; }
+    .arrow-proj { stroke: var(--proj); stroke-width: 2; fill: none; stroke-dasharray: 6 4; }
+    .arrow-vault { stroke: var(--vault); stroke-width: 2; fill: none; }
+    .head { fill: var(--link); } .head-proj { fill: var(--proj); } .head-vault { fill: var(--vault); }
+    .head-muted { fill: var(--muted); }
+    .pill { fill: var(--bg); stroke: var(--link); stroke-width: 1.5; }
+    .pill-text { font-size: 13px; font-weight: 600; fill: var(--link); }
+    .strike { text-decoration: line-through; }
+  </style>
+  <rect class="bg" x="0" y="0" width="880" height="448" rx="12"/>
+  <rect class="proj" x="24" y="24" width="212" height="318" rx="14"/>
+  <text class="title ink-proj" x="44" y="56" text-anchor="start">The repo</text>
+  <text class="path" x="44" y="76" text-anchor="start">what your team shares</text>
+  <rect class="ok" x="290" y="24" width="270" height="318" rx="14"/>
+  <text class="title ink-ok" x="310" y="56" text-anchor="start">Your working directory</text>
+  <text class="path" x="310" y="76" text-anchor="start">what you and your tools see</text>
+  <rect class="vault" x="644" y="24" width="212" height="318" rx="14"/>
+  <text class="title ink-vault" x="664" y="56" text-anchor="start">Your vault</text>
+  <text class="path" x="664" y="76" text-anchor="start">what only you have</text>
+  <rect class="row" x="40" y="94" width="180" height="36" rx="8"/>
+  <text class="mono " x="54" y="117.04" text-anchor="start" style="font-size: 14px">src/</text>
+  <rect class="proj" x="306" y="94" width="238" height="36" rx="8"/>
+  <text class="mono " x="320" y="117.04" text-anchor="start" style="font-size: 14px">src/</text>
+  <text class="note" x="530" y="116.0" text-anchor="end">the team&#x27;s</text>
+  <path class="line" d="M220 112 L 295.0 112.0"/>
+  <path class="head-muted" d="M306 112 L 295.2 117.2 L 295.2 106.8 z"/>
+  <rect class="row" x="40" y="140" width="180" height="36" rx="8"/>
+  <text class="mono " x="54" y="163.04" text-anchor="start" style="font-size: 14px">compose.yml</text>
+  <text class="note" x="206" y="162.0" text-anchor="end">set aside</text>
+  <rect class="vault" x="306" y="140" width="238" height="36" rx="8"/>
+  <text class="mono " x="320" y="163.04" text-anchor="start" style="font-size: 14px">compose.yml</text>
+  <text class="note" x="530" y="162.0" text-anchor="end">your version</text>
+  <rect class="row" x="660" y="140" width="180" height="36" rx="8"/>
+  <text class="mono " x="674" y="163.04" text-anchor="start" style="font-size: 14px">compose.yml</text>
+  <path class="arrow" d="M660 158 L 555.0 158.0"/>
+  <path class="head" d="M544 158 L 554.8 152.8 L 554.8 163.2 z"/>
+  <rect class="pill" x="576.4" y="144" width="51.2" height="28" rx="14"/>
+  <text class="pill-text" x="602" y="163" text-anchor="middle">swap</text>
+  <rect class="vault" x="306" y="186" width="238" height="36" rx="8"/>
+  <text class="mono " x="320" y="209.04" text-anchor="start" style="font-size: 14px">notes/</text>
+  <text class="note" x="530" y="208.0" text-anchor="end">yours</text>
+  <rect class="row" x="660" y="186" width="180" height="36" rx="8"/>
+  <text class="mono " x="674" y="209.04" text-anchor="start" style="font-size: 14px">notes/</text>
+  <path class="arrow" d="M660 204 L 555.0 204.0"/>
+  <path class="head" d="M544 204 L 554.8 198.8 L 554.8 209.2 z"/>
+  <rect class="pill" x="576.4" y="190" width="51.2" height="28" rx="14"/>
+  <text class="pill-text" x="602" y="209" text-anchor="middle">swap</text>
+  <rect class="vault" x="306" y="232" width="238" height="36" rx="8"/>
+  <text class="mono " x="320" y="255.04" text-anchor="start" style="font-size: 14px">.env</text>
+  <text class="note" x="530" y="254.0" text-anchor="end">symlink</text>
+  <rect class="row" x="660" y="232" width="180" height="36" rx="8"/>
+  <text class="mono " x="674" y="255.04" text-anchor="start" style="font-size: 14px">.env</text>
+  <path class="arrow" d="M660 250 L 555.0 250.0"/>
+  <path class="head" d="M544 250 L 554.8 244.8 L 554.8 255.2 z"/>
+  <rect class="pill" x="572.75" y="236" width="58.5" height="28" rx="14"/>
+  <text class="pill-text" x="602" y="255" text-anchor="middle">guard</text>
+  <rect class="vault" x="306" y="278" width="238" height="36" rx="8"/>
+  <text class="mono " x="320" y="301.04" text-anchor="start" style="font-size: 14px">$DB_HOST</text>
+  <text class="note" x="530" y="300.0" text-anchor="end">env var</text>
+  <rect class="row" x="660" y="278" width="180" height="36" rx="8"/>
+  <text class="mono " x="674" y="301.04" text-anchor="start" style="font-size: 14px">local.env</text>
+  <path class="arrow" d="M660 296 L 555.0 296.0"/>
+  <path class="head" d="M544 296 L 554.8 290.8 L 554.8 301.2 z"/>
+  <rect class="pill" x="569.1" y="282" width="65.8" height="28" rx="14"/>
+  <text class="pill-text" x="602" y="301" text-anchor="middle">direnv</text>
+  <path class="arrow-vault" d="M750 342 L 750.0 373.0"/>
+  <path class="head-vault" d="M750 384 L 744.8 373.2 L 755.2 373.2 z"/>
+  <rect class="vault" x="644" y="384" width="212" height="44" rx="14"/>
+  <text class="strong ink-vault" x="750" y="411" text-anchor="middle">your private git repo</text>
+  <text class="note" x="736" y="368" text-anchor="end">secrets encrypted</text>
+  <text class="note" x="24" y="411" text-anchor="start">Swap out, and the working directory is the team&#x27;s again.</text>
+</svg>

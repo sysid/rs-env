@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 380" width="880" height="380" role="img" aria-labelledby="t d">
-  <title id="t">rsenv: project and vault</title>
-  <desc id="d">The project keeps one symlink, .envrc, pointing to dot.envrc in the vault outside the project. The vault holds env files, guarded secrets, swap overrides and the vault config.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 330" width="880" height="330" role="img" aria-labelledby="t d">
+  <title id="t">How direnv connects a project to its vault</title>
+  <desc id="d">Entering the project makes direnv load .envrc, which is a symlink to dot.envrc in the vault. That file exports your environment variables and RSENV_VAULT, the path of the vault, into the shell.</desc>
   <style>
     :root {
       --bg: #ffffff; --ink: #1f2328; --muted: #59636e; --row: #f6f8fa;
@@ -48,46 +48,49 @@
     .pill-text { font-size: 13px; font-weight: 600; fill: var(--link); }
     .strike { text-decoration: line-through; }
   </style>
-  <rect class="bg" x="0" y="0" width="880" height="380" rx="12"/>
-  <rect class="proj" x="24" y="24" width="300" height="300" rx="14"/>
-  <text class="title ink-proj" x="44" y="56" text-anchor="start">Your project</text>
-  <text class="path" x="44" y="76" text-anchor="start">~/projects/myapp/</text>
-  <rect x="226.4" y="40" width="81.6" height="22" rx="11" style="fill: var(--proj)"/>
-  <text class="strong" x="267.2" y="55" text-anchor="middle" style="font-size: 11px; fill: var(--bg)">git-tracked</text>
-  <rect class="warn" x="44" y="96" width="260" height="34" rx="8"/>
-  <text class="mono " x="58" y="118.04" text-anchor="start" style="font-size: 14px">.envrc</text>
-  <text class="note" x="290" y="117.0" text-anchor="end">symlink</text>
-  <rect class="row" x="44" y="138" width="260" height="30" rx="8"/>
-  <text class="mono " x="58" y="158.04" text-anchor="start" style="font-size: 14px">src/</text>
-  <rect class="row" x="44" y="174" width="260" height="30" rx="8"/>
-  <text class="mono " x="58" y="194.04" text-anchor="start" style="font-size: 14px">Makefile</text>
-  <rect class="row" x="44" y="210" width="260" height="30" rx="8"/>
-  <text class="mono " x="58" y="230.04" text-anchor="start" style="font-size: 14px">docker-compose.yml</text>
-  <rect class="row" x="44" y="246" width="260" height="30" rx="8"/>
-  <text class="mono " x="58" y="266.04" text-anchor="start" style="font-size: 14px">config/database.yml</text>
-  <text class="note" x="44" y="306" text-anchor="start">minimal footprint: one symlink</text>
-  <rect class="vault" x="556" y="24" width="300" height="300" rx="14"/>
-  <text class="title ink-vault" x="576" y="56" text-anchor="start">The vault</text>
-  <text class="path" x="576" y="76" text-anchor="start">~/.rsenv/vaults/myapp-a1b2c3d4/</text>
-  <rect class="warn" x="576" y="96" width="260" height="34" rx="8"/>
-  <text class="mono " x="590" y="118.04" text-anchor="start" style="font-size: 14px">dot.envrc</text>
-  <text class="note" x="822" y="117.0" text-anchor="end">the real .envrc</text>
-  <rect class="row" x="576" y="138" width="260" height="30" rx="8"/>
-  <text class="mono " x="590" y="158.04" text-anchor="start" style="font-size: 14px">envs/</text>
-  <text class="note" x="822" y="157.0" text-anchor="end">local.env, prod.env</text>
-  <rect class="row" x="576" y="174" width="260" height="30" rx="8"/>
-  <text class="mono " x="590" y="194.04" text-anchor="start" style="font-size: 14px">guarded/</text>
-  <text class="note" x="822" y="193.0" text-anchor="end">secrets</text>
-  <rect class="row" x="576" y="210" width="260" height="30" rx="8"/>
-  <text class="mono " x="590" y="230.04" text-anchor="start" style="font-size: 14px">swap/</text>
-  <text class="note" x="822" y="229.0" text-anchor="end">dev overrides</text>
-  <rect class="row" x="576" y="246" width="260" height="30" rx="8"/>
-  <text class="mono " x="590" y="266.04" text-anchor="start" style="font-size: 14px">.rsenv.toml</text>
-  <text class="note" x="822" y="265.0" text-anchor="end">vault config</text>
-  <text class="note" x="576" y="306" text-anchor="start">outside project git: your personal workspace</text>
-  <path class="arrow" d="M304 113 L 565.0 113.0"/>
-  <path class="head" d="M576 113 L 565.2 118.2 L 565.2 107.8 z"/>
-  <rect class="pill" x="330.45" y="134" width="219.1" height="28" rx="14"/>
-  <text class="pill-text" x="440" y="153" text-anchor="middle">the only trace in your repo</text>
-  <text class="note" x="440" y="356" text-anchor="middle">rsenv vault init moves .envrc into the vault as dot.envrc and leaves the symlink behind</text>
+  <rect class="bg" x="0" y="0" width="880" height="330" rx="12"/>
+  <rect class="ok" x="24" y="24" width="230" height="236" rx="14"/>
+  <text class="title ink-ok" x="44" y="56" text-anchor="start">Your shell</text>
+  <text class="path" x="44" y="76" text-anchor="start">cd ~/shop</text>
+  <text class="note" x="44" y="110" text-anchor="start">set by direnv:</text>
+  <rect class="row" x="40" y="120" width="198" height="30" rx="8"/>
+  <text class="mono " x="54" y="139.68" text-anchor="start" style="font-size: 13px">DB_HOST</text>
+  <text class="note" x="224" y="139.0" text-anchor="end">localhost</text>
+  <rect class="row" x="40" y="158" width="198" height="30" rx="8"/>
+  <text class="mono " x="54" y="177.68" text-anchor="start" style="font-size: 13px">RSENV_VAULT</text>
+  <text class="note" x="224" y="177.0" text-anchor="end">the vault</text>
+  <rect class="proj" x="340" y="24" width="200" height="236" rx="14"/>
+  <text class="title ink-proj" x="360" y="56" text-anchor="start">Project</text>
+  <text class="path" x="360" y="76" text-anchor="start">~/shop/</text>
+  <rect class="warn" x="356" y="94" width="168" height="34" rx="8"/>
+  <text class="mono " x="370" y="116.04" text-anchor="start" style="font-size: 14px">.envrc</text>
+  <text class="note" x="510" y="115.0" text-anchor="end">symlink</text>
+  <rect class="row" x="356" y="136" width="168" height="30" rx="8"/>
+  <text class="mono " x="370" y="156.04" text-anchor="start" style="font-size: 14px">src/</text>
+  <rect class="row" x="356" y="172" width="168" height="30" rx="8"/>
+  <text class="mono " x="370" y="192.04" text-anchor="start" style="font-size: 14px">compose.yml</text>
+  <rect class="vault" x="626" y="24" width="230" height="236" rx="14"/>
+  <text class="title ink-vault" x="646" y="56" text-anchor="start">Vault</text>
+  <text class="path" x="646" y="76" text-anchor="start">~/.rsenv/vaults/shop-…/</text>
+  <rect class="warn" x="642" y="94" width="198" height="34" rx="8"/>
+  <text class="mono " x="656" y="116.04" text-anchor="start" style="font-size: 14px">dot.envrc</text>
+  <text class="note" x="826" y="115.0" text-anchor="end">the real one</text>
+  <rect class="row" x="642" y="136" width="198" height="30" rx="8"/>
+  <text class="mono " x="656" y="156.04" text-anchor="start" style="font-size: 14px">envs/</text>
+  <text class="note" x="826" y="155.0" text-anchor="end">env files</text>
+  <rect class="row" x="642" y="172" width="198" height="30" rx="8"/>
+  <text class="mono " x="656" y="192.04" text-anchor="start" style="font-size: 14px">guarded/</text>
+  <text class="note" x="826" y="191.0" text-anchor="end">secrets</text>
+  <rect class="row" x="642" y="208" width="198" height="30" rx="8"/>
+  <text class="mono " x="656" y="228.04" text-anchor="start" style="font-size: 14px">swap/</text>
+  <text class="note" x="826" y="227.0" text-anchor="end">your versions</text>
+  <path class="arrow" d="M254 86 L 329.0 86.0"/>
+  <path class="head" d="M340 86 L 329.2 91.2 L 329.2 80.8 z"/>
+  <text class="strong ink-link" x="297" y="74" text-anchor="middle">1  direnv</text>
+  <path class="arrow" d="M524 111 L 631.0 111.0"/>
+  <path class="head" d="M642 111 L 631.2 116.2 L 631.2 105.8 z"/>
+  <text class="strong ink-link" x="583" y="74" text-anchor="middle">2  symlink</text>
+  <path class="arrow-vault" d="M741 260 V 306 H 139 V 272"/>
+  <path class="head-vault" d="M139 260 l -6 12 h 12 z"/>
+  <text class="strong ink-vault" x="440" y="298" text-anchor="middle">3  exports your variables into the shell</text>
 </svg>

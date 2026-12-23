@@ -49,10 +49,10 @@
     .strike { text-decoration: line-through; }
   </style>
   <rect class="bg" x="0" y="0" width="880" height="504" rx="12"/>
-  <path class="line" d="M450.0 130 C 450.0 170, 125.0 150, 125.0 182"/>
-  <path class="head-muted" d="M125.0 190 l -5 -9 h 10 z"/>
-  <path class="line" d="M450.0 130 C 450.0 170, 300.0 150, 300.0 182"/>
-  <path class="head-muted" d="M300.0 190 l -5 -9 h 10 z"/>
+  <path class="line" d="M450.0 130 C 450.0 170, 115.0 150, 115.0 182"/>
+  <path class="head-muted" d="M115.0 190 l -5 -9 h 10 z"/>
+  <path class="line" d="M450.0 130 C 450.0 170, 315.0 150, 315.0 182"/>
+  <path class="head-muted" d="M315.0 190 l -5 -9 h 10 z"/>
   <path class="line" d="M450.0 130 C 450.0 170, 615.0 150, 615.0 182"/>
   <path class="head-muted" d="M615.0 190 l -5 -9 h 10 z"/>
   <path class="line" d="M615.0 276 C 615.0 316, 515.0 300, 515.0 332"/>
@@ -64,14 +64,14 @@
   <text class="mono" x="379" y="72" text-anchor="start" style="font-size: 12px">DB_HOST=localhost</text>
   <text class="mono" x="379" y="92" text-anchor="start" style="font-size: 12px">DB_PORT=5432</text>
   <text class="mono" x="379" y="112" text-anchor="start" style="font-size: 12px">LOG_LEVEL=info</text>
-  <rect class="proj" x="40" y="190" width="170" height="86" rx="10"/>
-  <text class="mono strong ink-proj" x="54" y="216" text-anchor="start" style="font-size: 14px">local.env</text>
-  <text class="mono ink-muted" x="54" y="238" text-anchor="start" style="font-size: 12px"># rsenv: base.env</text>
-  <text class="mono ink-muted" x="54" y="258" text-anchor="start" style="font-size: 12px"># local dev</text>
-  <rect class="proj" x="215" y="190" width="170" height="86" rx="10"/>
-  <text class="mono strong ink-proj" x="229" y="216" text-anchor="start" style="font-size: 14px">test.env</text>
-  <text class="mono ink-muted" x="229" y="238" text-anchor="start" style="font-size: 12px"># rsenv: base.env</text>
-  <text class="mono ink-muted" x="229" y="258" text-anchor="start" style="font-size: 12px"># testing</text>
+  <rect class="proj" x="30" y="190" width="170" height="86" rx="10"/>
+  <text class="mono strong ink-proj" x="44" y="216" text-anchor="start" style="font-size: 14px">local.env</text>
+  <text class="mono ink-muted" x="44" y="238" text-anchor="start" style="font-size: 12px"># rsenv: base.env</text>
+  <text class="mono ink-muted" x="44" y="258" text-anchor="start" style="font-size: 12px"># local dev</text>
+  <rect class="proj" x="230" y="190" width="170" height="86" rx="10"/>
+  <text class="mono strong ink-proj" x="244" y="216" text-anchor="start" style="font-size: 14px">test.env</text>
+  <text class="mono ink-muted" x="244" y="238" text-anchor="start" style="font-size: 12px"># rsenv: base.env</text>
+  <text class="mono ink-muted" x="244" y="258" text-anchor="start" style="font-size: 12px"># testing</text>
   <rect class="proj" x="530" y="190" width="170" height="86" rx="10"/>
   <text class="mono strong ink-proj" x="544" y="216" text-anchor="start" style="font-size: 14px">cloud.env</text>
   <text class="mono ink-muted" x="544" y="238" text-anchor="start" style="font-size: 12px"># rsenv: base.env</text>

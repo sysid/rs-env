@@ -53,6 +53,23 @@ test-skim: build-debug  ## Interactive smoke test of the skim selector (needs a 
 	echo; \
 	$(pkg_src)/target/debug/$(BINARY) env select "$$d"
 
+# The sources live in thoughts/, which is not part of the public repo: only the GIFs are.
+# A GIF reaches doc/ only if its transcript names neither this user nor this machine.
+DEMOS ?= demo demo-details demo-secrets demo-env
+demo_src = thoughts/docs/demo
+
+.PHONY: demo
+demo: build  ## Record the demos (vhs), check them for leaks, copy the GIFs to doc/
+	@for d in $(DEMOS); do \
+		vhs $(demo_src)/$$d.tape || exit 1; \
+		test -s $(demo_src)/$$d.txt || { echo "-E- no transcript for $$d, cannot check for leaks"; exit 1; }; \
+		if grep -n -i -F -e "$$(id -un)" -e "$$(hostname -s)" -e /Users/ $(demo_src)/$$d.txt; then \
+			echo "-E- $$d shows local data, GIF not copied"; exit 1; \
+		fi; \
+		cp $(demo_src)/$$d.gif doc/$$d.gif || exit 1; \
+		echo "-M- doc/$$d.gif"; \
+	done
+
 .PHONY: watch
 watch:  ## Run tests on file changes (requires cargo-watch)
 	cd $(pkg_src) && cargo watch -x 'test -- --test-threads=1'

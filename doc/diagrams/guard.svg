@@ -69,7 +69,7 @@
   <rect class="row" x="626" y="84" width="210" height="44" rx="8"/>
   <text class="mono" x="640" y="103" text-anchor="start" style="font-size: 13px">config/secrets.yaml</text>
   <text class="note" x="640" y="120" text-anchor="start">real file</text>
-  <text class="note strong ink-vault" x="626" y="166" text-anchor="start">safe, outside git</text>
+  <text class="note strong ink-vault" x="626" y="166" text-anchor="start">outside your repo</text>
   <path class="arrow" d="M274 106 L 323.0 106.0"/>
   <path class="head" d="M334 106 L 323.2 111.2 L 323.2 100.8 z"/>
   <path class="arrow" d="M564 106 L 615.0 106.0"/>

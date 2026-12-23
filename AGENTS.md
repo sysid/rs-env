@@ -48,7 +48,8 @@ Rust CLI that unifies hierarchical env-var management, file guarding (symlink-to
 - **Stale** (SOPS) — the plaintext's current SHA-256 no longer matches the hash baked into the encrypted filename.
 
 ## When in doubt
-- `README.md` has the conceptual diagrams for vault / swap / guard / SOPS.
+- `README.md` is the landing page: one demo, one overview diagram, three features (swap, guard, env). Details and all other diagrams belong in the wiki.
+- `doc/demo*.gif` are recorded with `make demo`: `demo.gif` for the landing page, `demo-details.gif`, `demo-secrets.gif` and `demo-env.gif` for the wiki. The tapes and their setup are maintainer-local (`thoughts/docs/demo`, see `README.vhs.md` there); do NOT add tapes or MP4s to `doc/`. Re-record when the output of the shown commands changes.
 - The SVGs in `doc/diagrams/` are generated: edit `doc/diagrams/build.py` and run it, never the SVGs. The wiki embeds them via `raw.githubusercontent.com/.../main/`, so a new diagram shows there only after merge.
 - `CLAUDE.md` carries the project-specific style and TDD rules and points at the Rust styleguide.
 - Feature-level documentation lives in the GitHub wiki (`rs-env.wiki`).
