@@ -300,7 +300,8 @@ pub fn update_source_dir(
 
     let new_content = re.replace(
         &content,
-        format!("# state.sourceDir = '{}'", new_source_dir),
+        // NoExpand: `$HOME` in the path is text, not a capture group.
+        regex::NoExpand(&format!("# state.sourceDir = '{}'", new_source_dir)),
     );
 
     fs.write(path, &new_content)

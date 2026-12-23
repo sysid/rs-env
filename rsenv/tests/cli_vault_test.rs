@@ -127,3 +127,94 @@ fn given_guarded_dotfile_when_vault_reset_then_project_gets_the_file_back() {
     assert!(!restored.is_symlink(), "still a link into the vault");
     assert_eq!(fs::read_to_string(restored).unwrap(), "token\n");
 }
+
+// ============================================================
+// vault reconnect after moving the project
+// ============================================================
+
+fn source_dir_line(vault: &Path) -> String {
+    fs::read_to_string(vault.join("dot.envrc"))
+        .unwrap()
+        .lines()
+        .find(|l| l.contains("state.sourceDir"))
+        .unwrap()
+        .to_string()
+}
+
+/// Moved to a sibling path, the relative link still resolves; only the record is wrong.
+#[test]
+fn given_moved_project_with_working_link_when_reconnect_then_recorded_path_is_updated() {
+    // Arrange
+    let home = home();
+    let (project, vault) = project(&home, "home/before");
+    let moved = home.root.join("home/after");
+    fs::rename(&project, &moved).unwrap();
+    assert!(moved.join(".envrc").exists(), "link must still resolve");
+
+    // Act
+    let dot_envrc = vault.join("dot.envrc");
+    rsenv_ok(
+        &home,
+        &moved,
+        &["vault", "reconnect", dot_envrc.to_str().unwrap()],
+    );
+
+    // Assert
+    assert_eq!(
+        source_dir_line(&vault),
+        "# state.sourceDir = '$HOME/after'",
+        "portable, as `vault init` writes it"
+    );
+}
+
+#[test]
+fn given_moved_project_with_dangling_link_when_reconnect_then_link_is_replaced() {
+    // Arrange - one level deeper, so the relative link points nowhere
+    let home = home();
+    let (project, vault) = project(&home, "before");
+    let moved = home.root.join("deeper/after");
+    fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    fs::rename(&project, &moved).unwrap();
+    assert!(!moved.join(".envrc").exists(), "link must dangle");
+
+    // Act
+    let dot_envrc = vault.join("dot.envrc");
+    rsenv_ok(
+        &home,
+        &moved,
+        &["vault", "reconnect", dot_envrc.to_str().unwrap()],
+    );
+
+    // Assert
+    assert_eq!(moved.join(".envrc").canonicalize().unwrap(), dot_envrc);
+    let line = source_dir_line(&vault);
+    assert!(line.contains(&*moved.to_string_lossy()), "{line}");
+}
+
+/// A dangling link to a different vault may belong to one that is just not checked out
+/// here; replacing it would silently move the project to another vault.
+#[test]
+fn given_dangling_link_to_another_vault_when_reconnect_then_refused() {
+    // Arrange
+    let home = home();
+    let (project, vault) = project(&home, "proj");
+    let envrc = project.join(".envrc");
+    fs::remove_file(&envrc).unwrap();
+    std::os::unix::fs::symlink("../base/vaults/other-1a2b3c4d/dot.envrc", &envrc).unwrap();
+    let before = source_dir_line(&vault);
+
+    // Act
+    let dot_envrc = vault.join("dot.envrc");
+    let output = rsenv(
+        &home,
+        &project,
+        &["vault", "reconnect", dot_envrc.to_str().unwrap()],
+    );
+
+    // Assert
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = text(&output.stderr);
+    assert!(stderr.contains("points elsewhere"), "{stderr}");
+    assert!(envrc.is_symlink());
+    assert_eq!(source_dir_line(&vault), before);
+}

@@ -13,7 +13,7 @@ use crate::application::hash::{encrypted_siblings, is_old_enc_format, parse_encr
 use crate::application::services::environment::{default_env_content, DEFAULT_ENVS};
 use crate::application::{ApplicationError, ApplicationResult, DeleteProblem, IoResultExt};
 use crate::config::Settings;
-use crate::domain::{GuardedFile, Vault};
+use crate::domain::{expand_env_vars, GuardedFile, Vault};
 use crate::infrastructure::traits::FileSystem;
 
 /// One validated entry of a `guard delete`. Guarded data has no other copy, so the CLI
@@ -395,28 +395,39 @@ impl VaultService {
                     )),
                 })?;
 
+        // The record may use $HOME; compare what it means, and write it back the same way.
+        let record_project_dir = || {
+            if Path::new(&expand_env_vars(&metadata.source_dir)) == project_dir {
+                return Ok(());
+            }
+            let home_dir = std::env::var("HOME").unwrap_or_default();
+            crate::application::envrc::update_source_dir(
+                &self.fs,
+                &dot_envrc_path,
+                &home_relative(&project_dir, &home_dir),
+            )
+        };
+
         // Check if .envrc already exists in project
         let envrc_link = project_dir.join(".envrc");
-        if self.fs.exists(&envrc_link) {
-            if self.fs.is_symlink(&envrc_link) {
-                // Check if it already points to the correct target
-                if let Ok(target) = self.fs.read_link(&envrc_link) {
-                    let resolved = if target.is_relative() {
-                        project_dir.join(&target)
-                    } else {
-                        target
-                    };
-                    if let Ok(resolved) = self.fs.canonicalize(&resolved) {
-                        if resolved == dot_envrc_path {
-                            // Already correctly linked - idempotent success
-                            return Ok(Vault {
-                                path: vault_path.to_path_buf(),
-                                sentinel_id: metadata.sentinel,
-                            });
-                        }
-                    }
-                }
-                // Symlink exists but points elsewhere - error
+        if self.fs.is_symlink(&envrc_link) {
+            let resolved = self.fs.canonicalize(&envrc_link).ok();
+            if resolved.as_ref() == Some(&dot_envrc_path) {
+                // A relative link survives a move to a sibling path; the record does not.
+                record_project_dir()?;
+                return Ok(Vault {
+                    path: vault_path.to_path_buf(),
+                    sentinel_id: metadata.sentinel,
+                });
+            }
+            // Dangling after a move, but still naming this vault: replace it. A link that
+            // names another vault is never ours to drop, whether or not it resolves.
+            let names_this_vault = vault_path.file_name().is_some_and(|id| {
+                self.fs
+                    .read_link(&envrc_link)
+                    .is_ok_and(|target| target.ends_with(Path::new(id).join("dot.envrc")))
+            });
+            if resolved.is_some() || !names_this_vault {
                 return Err(ApplicationError::OperationFailed {
                     context: format!(
                         ".envrc symlink exists but points elsewhere: {}",
@@ -427,29 +438,25 @@ impl VaultService {
                         "symlink points to different target",
                     )),
                 });
-            } else {
-                // Regular file exists - cannot overwrite
-                return Err(ApplicationError::OperationFailed {
-                    context: format!(
-                        "cannot overwrite existing .envrc file: {}",
-                        envrc_link.display()
-                    ),
-                    source: Box::new(std::io::Error::new(
-                        std::io::ErrorKind::AlreadyExists,
-                        "regular file exists",
-                    )),
-                });
             }
-        }
-
-        // Update state.sourceDir if project path changed
-        let project_dir_str = project_dir.to_string_lossy().to_string();
-        if metadata.source_dir != project_dir_str {
-            crate::application::envrc::update_source_dir(
-                &self.fs,
-                &dot_envrc_path,
-                &project_dir_str,
-            )?;
+            self.fs
+                .remove_file(&envrc_link)
+                .map_err(|e| ApplicationError::OperationFailed {
+                    context: format!("remove dangling .envrc symlink: {}", envrc_link.display()),
+                    source: Box::new(e),
+                })?;
+        } else if self.fs.exists(&envrc_link) {
+            // Regular file exists - cannot overwrite
+            return Err(ApplicationError::OperationFailed {
+                context: format!(
+                    "cannot overwrite existing .envrc file: {}",
+                    envrc_link.display()
+                ),
+                source: Box::new(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "regular file exists",
+                )),
+            });
         }
 
         // Create .envrc symlink (relative or absolute based on metadata)
@@ -466,6 +473,8 @@ impl VaultService {
             ),
             source: Box::new(e),
         })?;
+
+        record_project_dir()?;
 
         Ok(Vault {
             path: vault_path.to_path_buf(),
