@@ -660,6 +660,23 @@ impl SwapService {
         // Validate metadata - warn if out of sync
         self.validate_metadata(&vault, project_dir);
 
+        let mut swapped = Vec::new();
+        let result = self.swap_in_entries(&vault, project_dir, files, &mut swapped);
+        // Entries before a failing one did change state, so shells must hear of it too.
+        if !swapped.is_empty() {
+            self.notify_direnv(&vault.path);
+        }
+        result.map(|()| swapped)
+    }
+
+    /// Swap in one entry after the other; `swapped` holds those done, also on failure.
+    fn swap_in_entries(
+        &self,
+        vault: &Vault,
+        project_dir: &Path,
+        files: &[PathBuf],
+        swapped: &mut Vec<SwapFile>,
+    ) -> ApplicationResult<()> {
         let hostname = Self::get_hostname()?;
         let swap_dir = vault.path.join("swap");
         debug!(
@@ -668,8 +685,6 @@ impl SwapService {
             swap_dir.display(),
             hostname
         );
-
-        let mut swapped = Vec::new();
 
         for file in files {
             let (project_file, relative) = Self::resolve_entry(project_dir, file, true)?;
@@ -827,27 +842,25 @@ impl SwapService {
                 }
             })?;
 
-            // 6. Restore any neutralized dot-files in project
-            debug!("swap_in: restoring dot-files in {}", project_file.display());
-            self.restore_dotfiles(&project_file)?;
-
+            // Swapped in from here on, even if a dot-file below cannot be renamed.
             swapped.push(SwapFile {
-                project_path: project_file,
+                project_path: project_file.clone(),
                 vault_path: vault_file,
                 state: SwapState::In {
                     hostname: hostname.clone(),
                 },
             });
+
+            // 6. Restore any neutralized dot-files in project
+            debug!("swap_in: restoring dot-files in {}", project_file.display());
+            self.restore_dotfiles(&project_file)?;
         }
 
         // NOTE: swap state is deliberately NOT written to dot.envrc. That file is
         // content-addressed (`dot.envrc.<hash>.enc`) and SOPS-encrypted, so a line that
         // changes with swap state makes every vault permanently stale and rewrites the
         // ciphertext on each cycle. Consumers derive it: `rsenv swap status --silent`.
-        if !swapped.is_empty() {
-            self.notify_direnv(&vault.path);
-        }
-        Ok(swapped)
+        Ok(())
     }
 
     /// Swap files out (restore original project files).
@@ -878,6 +891,23 @@ impl SwapService {
         // Validate metadata - warn if out of sync
         self.validate_metadata(&vault, project_dir);
 
+        let mut swapped = Vec::new();
+        let result = self.swap_out_entries(&vault, project_dir, files, &mut swapped);
+        // Entries before a failing one did change state, so shells must hear of it too.
+        if !swapped.is_empty() {
+            self.notify_direnv(&vault.path);
+        }
+        result.map(|()| swapped)
+    }
+
+    /// Swap out one entry after the other; `swapped` holds those done, also on failure.
+    fn swap_out_entries(
+        &self,
+        vault: &Vault,
+        project_dir: &Path,
+        files: &[PathBuf],
+        swapped: &mut Vec<SwapFile>,
+    ) -> ApplicationResult<()> {
         let hostname = Self::get_hostname()?;
         let swap_dir = vault.path.join("swap");
         debug!(
@@ -886,8 +916,6 @@ impl SwapService {
             swap_dir.display(),
             files
         );
-
-        let mut swapped = Vec::new();
 
         for file in files {
             let (project_file, relative) = Self::resolve_entry(project_dir, file, true)?;
@@ -982,10 +1010,7 @@ impl SwapService {
 
         // See swap_in: dot.envrc's content is never touched, so there is no marker to
         // clean up - only its mtime moves, to wake direnv.
-        if !swapped.is_empty() {
-            self.notify_direnv(&vault.path);
-        }
-        Ok(swapped)
+        Ok(())
     }
 
     /// Remove a project copy whose content the vault copy already holds.
