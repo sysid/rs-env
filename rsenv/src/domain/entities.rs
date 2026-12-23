@@ -238,7 +238,7 @@ pub struct VaultSwapStatus {
 ///
 /// Uses content-addressed filenames: `{name}.{hash8}.enc`
 /// This enables reliable staleness detection by comparing hashes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SopsStatus {
     /// Files that need encryption (matching patterns, no .enc exists)
     pub pending_encrypt: Vec<PathBuf>,
@@ -254,6 +254,14 @@ impl SopsStatus {
     /// Check if any files need encryption (pending or stale).
     pub fn needs_encryption(&self) -> bool {
         !self.pending_encrypt.is_empty() || !self.stale.is_empty()
+    }
+
+    /// Add the files of another directory's status.
+    pub fn merge(&mut self, other: SopsStatus) {
+        self.pending_encrypt.extend(other.pending_encrypt);
+        self.stale.extend(other.stale);
+        self.current.extend(other.current);
+        self.orphaned.extend(other.orphaned);
     }
 
     /// Total number of files that need attention.

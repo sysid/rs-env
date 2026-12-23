@@ -1015,6 +1015,67 @@ fn given_swapped_in_file_when_swap_out_then_dot_envrc_mtime_is_bumped() {
     );
 }
 
+/// The first entry did change state, whatever happened to the second.
+#[test]
+fn given_second_entry_fails_when_swap_in_then_dot_envrc_mtime_is_bumped() {
+    // Arrange - one.yml has a vault variant, missing.yml has none
+    let temp = TempDir::new().unwrap();
+    let (project_dir, vault_path, settings) = setup_project(&temp);
+    let swap_dir = vault_path.join("swap");
+    std::fs::create_dir_all(&swap_dir).unwrap();
+    std::fs::write(swap_dir.join("one.yml"), "variant\n").unwrap();
+    let fs = Arc::new(RealFileSystem);
+    let vault_service = Arc::new(VaultService::new(fs.clone(), settings.clone()));
+    let service = SwapService::new(fs, vault_service, settings);
+    let dot_envrc = vault_path.join("dot.envrc");
+    let before = backdate(&dot_envrc);
+
+    // Act
+    let result = service.swap_in(
+        &project_dir,
+        &[PathBuf::from("one.yml"), PathBuf::from("missing.yml")],
+    );
+
+    // Assert
+    assert!(result.is_err());
+    assert!(
+        project_dir.join("one.yml").exists(),
+        "one.yml is swapped in"
+    );
+    assert!(mtime(&dot_envrc) > before, "open shells show stale state");
+}
+
+#[test]
+fn given_second_entry_conflicts_when_swap_out_then_dot_envrc_mtime_is_bumped() {
+    // Arrange - two.yml's vault copy changes behind the lock, so its swap-out is refused
+    let temp = TempDir::new().unwrap();
+    let (project_dir, vault_path, settings) = setup_project(&temp);
+    let swap_dir = vault_path.join("swap");
+    std::fs::create_dir_all(&swap_dir).unwrap();
+    std::fs::write(swap_dir.join("one.yml"), "variant\n").unwrap();
+    std::fs::write(swap_dir.join("two.yml"), "variant\n").unwrap();
+    let fs = Arc::new(RealFileSystem);
+    let vault_service = Arc::new(VaultService::new(fs.clone(), settings.clone()));
+    let service = SwapService::new(fs, vault_service, settings);
+    let both = [PathBuf::from("one.yml"), PathBuf::from("two.yml")];
+    service.swap_in(&project_dir, &both).unwrap();
+    std::fs::write(swap_dir.join("two.yml"), "edited in the vault\n").unwrap();
+    std::fs::write(project_dir.join("two.yml"), "edited in the project\n").unwrap();
+    let dot_envrc = vault_path.join("dot.envrc");
+    let before = backdate(&dot_envrc);
+
+    // Act
+    let result = service.swap_out(&project_dir, &both);
+
+    // Assert
+    assert!(result.is_err());
+    assert!(
+        !project_dir.join("one.yml").exists(),
+        "one.yml is swapped out"
+    );
+    assert!(mtime(&dot_envrc) > before, "open shells show stale state");
+}
+
 #[test]
 fn given_nothing_swapped_in_when_swap_out_vault_then_dot_envrc_mtime_is_unchanged() {
     // Arrange

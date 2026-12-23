@@ -127,3 +127,83 @@ fn given_files_in_every_state_when_sops_status_then_last_line_is_count_summary()
         "{stdout}"
     );
 }
+
+/// A directory with vault data but no `dot.envrc`: nothing records its project, so no
+/// `--global` command can reach it.
+fn vault_without_dot_envrc(home: &Home, id: &str) -> PathBuf {
+    let vault = home.base_dir.join("vaults").join(id);
+    for dir in ["envs", "guarded", "swap"] {
+        fs::create_dir_all(vault.join(dir)).unwrap();
+    }
+    vault
+}
+
+#[test]
+fn given_vault_without_dot_envrc_when_global_command_then_warns_once_and_succeeds() {
+    for args in [
+        &["swap", "status", "--global"][..],
+        &["swap", "out", "--global"][..],
+        &["vault", "commit", "--global", "-a"][..],
+    ] {
+        // Arrange
+        let home = home();
+        let vault = vault_without_dot_envrc(&home, "lost-1a2b3c4d");
+
+        // Act
+        let output = rsenv(&home, args);
+
+        // Assert
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        assert_eq!(
+            stderr.matches(&vault.display().to_string()).count(),
+            1,
+            "{args:?} must name the skipped vault once: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn given_dot_envrc_without_rsenv_section_when_swap_status_global_then_warns() {
+    // Arrange
+    let home = home();
+    let vault = home.base_dir.join("vaults/plain-1a2b3c4d");
+    fs::create_dir_all(&vault).unwrap();
+    fs::write(vault.join("dot.envrc"), "export A=1\n").unwrap();
+
+    // Act
+    let output = rsenv(&home, &["swap", "status", "--global"]);
+
+    // Assert
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("plain-1a2b3c4d"), "{stderr}");
+}
+
+#[test]
+fn given_directory_without_vault_data_when_swap_status_global_then_no_warning() {
+    // Arrange - tools drop their own directories here, e.g. .claude/
+    let home = home();
+    fs::create_dir_all(home.base_dir.join("vaults/.claude/cache")).unwrap();
+
+    // Act
+    let output = rsenv(&home, &["swap", "status", "--global"]);
+
+    // Assert
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
+fn given_vault_without_dot_envrc_when_swap_status_global_silent_then_prints_nothing() {
+    // Arrange
+    let home = home();
+    vault_without_dot_envrc(&home, "lost-1a2b3c4d");
+
+    // Act
+    let output = rsenv(&home, &["swap", "status", "--global", "--silent"]);
+
+    // Assert
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}

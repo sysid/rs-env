@@ -31,8 +31,6 @@ pub struct SopsConfig {
     pub file_names_enc: Vec<String>,
     /// File extensions to decrypt (typically ["enc"])
     pub file_extensions_dec: Vec<String>,
-    /// Exact filenames to decrypt (usually empty)
-    pub file_names_dec: Vec<String>,
     /// Re-encrypt the vault before `rsenv vault commit` stages it.
     ///
     /// On by default: without it, a plaintext edit made while swapped in is committed
@@ -48,7 +46,6 @@ impl Default for SopsConfig {
             file_extensions_enc: vec!["envrc".into(), "env".into()],
             file_names_enc: vec![],
             file_extensions_dec: vec!["enc".into()],
-            file_names_dec: vec![],
             encrypt_on_commit: true,
         }
     }
@@ -68,7 +65,6 @@ pub struct RawSopsConfig {
     pub file_extensions_enc: Option<Vec<String>>,
     pub file_names_enc: Option<Vec<String>>,
     pub file_extensions_dec: Option<Vec<String>>,
-    pub file_names_dec: Option<Vec<String>>,
     pub encrypt_on_commit: Option<bool>,
 }
 
@@ -152,11 +148,6 @@ impl SopsConfig {
                 .as_ref()
                 .map(|o| Self::merge_array(&self.file_extensions_dec, o))
                 .unwrap_or_else(|| self.file_extensions_dec.clone()),
-            file_names_dec: overlay
-                .file_names_dec
-                .as_ref()
-                .map(|o| Self::merge_array(&self.file_names_dec, o))
-                .unwrap_or_else(|| self.file_names_dec.clone()),
             encrypt_on_commit: overlay.encrypt_on_commit.unwrap_or(self.encrypt_on_commit),
         }
     }
@@ -187,10 +178,6 @@ impl SopsConfig {
                 .file_extensions_dec
                 .clone()
                 .unwrap_or_else(|| self.file_extensions_dec.clone()),
-            file_names_dec: global
-                .file_names_dec
-                .clone()
-                .unwrap_or_else(|| self.file_names_dec.clone()),
             encrypt_on_commit: global.encrypt_on_commit.unwrap_or(self.encrypt_on_commit),
         }
     }
@@ -426,9 +413,6 @@ impl Settings {
         if let Some(val) = env_list(&config, "sops.file_extensions_dec") {
             settings.sops.file_extensions_dec = val;
         }
-        if let Some(val) = env_list(&config, "sops.file_names_dec") {
-            settings.sops.file_names_dec = val;
-        }
         if let Ok(val) = config.get_bool("sops.encrypt_on_commit") {
             settings.sops.encrypt_on_commit = val;
         }
@@ -464,8 +448,6 @@ impl Settings {
             )
             .map_err(config_err)?
             .set_default("sops.file_names_enc", defaults.sops.file_names_enc.clone())
-            .map_err(config_err)?
-            .set_default("sops.file_names_dec", defaults.sops.file_names_dec.clone())
             .map_err(config_err)?
             .set_default("sops.encrypt_on_commit", defaults.sops.encrypt_on_commit)
             .map_err(config_err)?;
@@ -727,7 +709,6 @@ mod tests {
             file_extensions_enc: vec!["env".to_string(), "envrc".to_string()],
             file_names_enc: vec!["dot_pypirc".to_string()],
             file_extensions_dec: vec!["enc".to_string()],
-            file_names_dec: vec![],
             encrypt_on_commit: true,
         };
 
@@ -737,7 +718,6 @@ mod tests {
             file_extensions_enc: Some(vec!["yaml".to_string(), "!env".to_string()]), // Union with negation
             file_names_enc: Some(vec!["secrets.txt".to_string()]),                   // Union
             file_extensions_dec: None, // Should keep base
-            file_names_dec: None,      // Should keep base
             encrypt_on_commit: None,
         };
 
@@ -773,7 +753,6 @@ mod tests {
             file_extensions_enc: vec!["env".to_string(), "envrc".to_string()],
             file_names_enc: vec!["dot_pypirc".to_string()],
             file_extensions_dec: vec!["enc".to_string()],
-            file_names_dec: vec![],
             encrypt_on_commit: true,
         };
 
@@ -783,7 +762,6 @@ mod tests {
             file_extensions_enc: Some(vec!["yaml".to_string(), "json".to_string()]), // REPLACES base
             file_names_enc: Some(vec!["secrets.txt".to_string()]), // REPLACES base
             file_extensions_dec: None,                             // Keeps base
-            file_names_dec: None,                                  // Keeps base
             encrypt_on_commit: None,
         };
 
@@ -807,7 +785,6 @@ mod tests {
 
         // Unspecified arrays: keep base
         assert_eq!(result.file_extensions_dec, vec!["enc".to_string()]);
-        assert!(result.file_names_dec.is_empty());
     }
 
     #[test]
@@ -819,7 +796,6 @@ mod tests {
             file_extensions_enc: vec!["env".to_string(), "envrc".to_string()],
             file_names_enc: vec!["dot_pypirc".to_string()],
             file_extensions_dec: vec!["enc".to_string()],
-            file_names_dec: vec![],
             encrypt_on_commit: true,
         };
 
@@ -829,7 +805,6 @@ mod tests {
             file_extensions_enc: None, // Not specified - keep base
             file_names_enc: None,
             file_extensions_dec: None,
-            file_names_dec: None,
             encrypt_on_commit: None,
         };
 

@@ -113,6 +113,34 @@ pub struct RecordedVault {
     pub project_path: PathBuf,
 }
 
+/// How a vault relates to its project, for `vault list`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum VaultLinkState {
+    /// The recorded project exists and its `.envrc` leads to this vault
+    Ok,
+    /// Nothing exists at the recorded project path: moved or deleted
+    Moved,
+    /// The recorded project exists, but its `.envrc` does not lead to this vault
+    Unlinked,
+    /// No `dot.envrc` with an rsenv section, so no project is recorded
+    Unknown,
+}
+
+/// One line of `vault list`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultListing {
+    /// Vault directory name (`<name>-<id>`)
+    pub vault_id: String,
+    pub vault_path: PathBuf,
+    /// Recorded project path; `None` if the state is `Unknown`
+    pub project_path: Option<PathBuf>,
+    pub state: VaultLinkState,
+    /// Swap entries swapped in, on any host
+    pub swapped_in: usize,
+    /// Swapped-out files
+    pub swapped_out: usize,
+}
+
 /// One validated entry of a `swap delete`: everything `apply_delete` needs, so the CLI
 /// can show the plan and ask before anything changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -660,6 +688,23 @@ impl SwapService {
         // Validate metadata - warn if out of sync
         self.validate_metadata(&vault, project_dir);
 
+        let mut swapped = Vec::new();
+        let result = self.swap_in_entries(&vault, project_dir, files, &mut swapped);
+        // Entries before a failing one did change state, so shells must hear of it too.
+        if !swapped.is_empty() {
+            self.notify_direnv(&vault.path);
+        }
+        result.map(|()| swapped)
+    }
+
+    /// Swap in one entry after the other; `swapped` holds those done, also on failure.
+    fn swap_in_entries(
+        &self,
+        vault: &Vault,
+        project_dir: &Path,
+        files: &[PathBuf],
+        swapped: &mut Vec<SwapFile>,
+    ) -> ApplicationResult<()> {
         let hostname = Self::get_hostname()?;
         let swap_dir = vault.path.join("swap");
         debug!(
@@ -668,8 +713,6 @@ impl SwapService {
             swap_dir.display(),
             hostname
         );
-
-        let mut swapped = Vec::new();
 
         for file in files {
             let (project_file, relative) = Self::resolve_entry(project_dir, file, true)?;
@@ -827,27 +870,25 @@ impl SwapService {
                 }
             })?;
 
-            // 6. Restore any neutralized dot-files in project
-            debug!("swap_in: restoring dot-files in {}", project_file.display());
-            self.restore_dotfiles(&project_file)?;
-
+            // Swapped in from here on, even if a dot-file below cannot be renamed.
             swapped.push(SwapFile {
-                project_path: project_file,
+                project_path: project_file.clone(),
                 vault_path: vault_file,
                 state: SwapState::In {
                     hostname: hostname.clone(),
                 },
             });
+
+            // 6. Restore any neutralized dot-files in project
+            debug!("swap_in: restoring dot-files in {}", project_file.display());
+            self.restore_dotfiles(&project_file)?;
         }
 
         // NOTE: swap state is deliberately NOT written to dot.envrc. That file is
         // content-addressed (`dot.envrc.<hash>.enc`) and SOPS-encrypted, so a line that
         // changes with swap state makes every vault permanently stale and rewrites the
         // ciphertext on each cycle. Consumers derive it: `rsenv swap status --silent`.
-        if !swapped.is_empty() {
-            self.notify_direnv(&vault.path);
-        }
-        Ok(swapped)
+        Ok(())
     }
 
     /// Swap files out (restore original project files).
@@ -878,6 +919,23 @@ impl SwapService {
         // Validate metadata - warn if out of sync
         self.validate_metadata(&vault, project_dir);
 
+        let mut swapped = Vec::new();
+        let result = self.swap_out_entries(&vault, project_dir, files, &mut swapped);
+        // Entries before a failing one did change state, so shells must hear of it too.
+        if !swapped.is_empty() {
+            self.notify_direnv(&vault.path);
+        }
+        result.map(|()| swapped)
+    }
+
+    /// Swap out one entry after the other; `swapped` holds those done, also on failure.
+    fn swap_out_entries(
+        &self,
+        vault: &Vault,
+        project_dir: &Path,
+        files: &[PathBuf],
+        swapped: &mut Vec<SwapFile>,
+    ) -> ApplicationResult<()> {
         let hostname = Self::get_hostname()?;
         let swap_dir = vault.path.join("swap");
         debug!(
@@ -886,8 +944,6 @@ impl SwapService {
             swap_dir.display(),
             files
         );
-
-        let mut swapped = Vec::new();
 
         for file in files {
             let (project_file, relative) = Self::resolve_entry(project_dir, file, true)?;
@@ -982,10 +1038,7 @@ impl SwapService {
 
         // See swap_in: dot.envrc's content is never touched, so there is no marker to
         // clean up - only its mtime moves, to wake direnv.
-        if !swapped.is_empty() {
-            self.notify_direnv(&vault.path);
-        }
-        Ok(swapped)
+        Ok(())
     }
 
     /// Remove a project copy whose content the vault copy already holds.
@@ -1996,60 +2049,6 @@ impl SwapService {
         Ok((vault.path, specs))
     }
 
-    /// Swap out all projects under a base directory.
-    ///
-    /// Finds all projects with vaults and swaps out all active swaps.
-    ///
-    /// # Arguments
-    /// * `base_dir` - Directory to search for projects
-    ///
-    /// # Returns
-    /// Vec of project directories that were processed
-    pub fn swap_out_all(&self, base_dir: &Path) -> ApplicationResult<Vec<PathBuf>> {
-        debug!("swap_out_all: base_dir={}", base_dir.display());
-        let mut processed = Vec::new();
-
-        // Walk directory looking for .envrc symlinks (indicating vault)
-        for entry in WalkDir::new(base_dir)
-            .into_iter()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_name() == ".envrc" && self.fs.is_symlink(e.path()))
-        {
-            if let Some(project_dir) = entry.path().parent() {
-                // Get status and swap out any active swaps
-                let status = self.status(project_dir)?;
-                let swapped_in: Vec<_> = status
-                    .iter()
-                    .filter(|s| matches!(s.state, SwapState::In { .. }))
-                    .map(|s| s.project_path.clone())
-                    .collect();
-
-                if !swapped_in.is_empty() {
-                    debug!(
-                        "swap_out_all: processing {} with {} swapped files",
-                        project_dir.display(),
-                        swapped_in.len()
-                    );
-                    self.swap_out(project_dir, &swapped_in)?;
-                    processed.push(project_dir.to_path_buf());
-                }
-            }
-        }
-
-        debug!("swap_out_all: processed {} projects", processed.len());
-        Ok(processed)
-    }
-
-    /// Get swap status for all vaults in a base directory.
-    ///
-    /// Scans for vault directories (those containing `dot.envrc`) and
-    /// reports any files currently swapped in.
-    ///
-    /// # Arguments
-    /// * `vault_base_dir` - Directory containing vaults
-    ///
-    /// # Returns
-    /// Vec of VaultSwapStatus for vaults with active swaps (empty vec if all clean)
     /// Every vault directly under `vault_base_dir` with readable rsenv metadata, and the
     /// project directory it records (`sourceDir`, not checked for existence).
     pub fn recorded_vaults(&self, vault_base_dir: &Path) -> Vec<RecordedVault> {
@@ -2090,6 +2089,83 @@ impl SwapService {
         found
     }
 
+    /// Vaults directly under `vault_base_dir` that [`Self::recorded_vaults`] cannot
+    /// return: vault data, but no `dot.envrc` with an rsenv section, so nothing says which
+    /// project they belong to. Directories without vault data (`.claude/`, say) are not
+    /// vaults and are left out.
+    pub fn unrecorded_vaults(&self, vault_base_dir: &Path) -> Vec<PathBuf> {
+        let recorded = self.recorded_vaults(vault_base_dir);
+        WalkDir::new(vault_base_dir)
+            .min_depth(1)
+            .max_depth(1)
+            .sort_by_file_name()
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_dir())
+            .map(|e| e.into_path())
+            .filter(|dir| {
+                ["dot.envrc", "envs", "guarded", "swap"]
+                    .iter()
+                    .any(|name| self.fs.exists(&dir.join(name)))
+            })
+            .filter(|dir| !recorded.iter().any(|r| r.vault_path == *dir))
+            .collect()
+    }
+
+    /// Every vault directly under `vault_base_dir` with the state of its project: healthy
+    /// ones first, then the problems by kind; by name within each group.
+    pub fn list_vaults(&self, vault_base_dir: &Path) -> ApplicationResult<Vec<VaultListing>> {
+        let recorded = self
+            .recorded_vaults(vault_base_dir)
+            .into_iter()
+            .map(|r| (r.vault_path, Some(r.project_path)));
+        let unrecorded = self
+            .unrecorded_vaults(vault_base_dir)
+            .into_iter()
+            .map(|vault_path| (vault_path, None));
+
+        let mut listings = Vec::new();
+        for (vault_path, project_path) in recorded.chain(unrecorded) {
+            let state = match &project_path {
+                None => VaultLinkState::Unknown,
+                Some(p) if !self.fs.exists(p) => VaultLinkState::Moved,
+                Some(p) if self.vault_service.is_used_by(&vault_path, p) => VaultLinkState::Ok,
+                Some(_) => VaultLinkState::Unlinked,
+            };
+            // Only the counts are used, so any path does for a missing project.
+            let files =
+                self.status_impl(&vault_path, project_path.as_deref().unwrap_or(&vault_path))?;
+            let swapped_in = files
+                .iter()
+                .filter(|f| matches!(f.state, SwapState::In { .. }))
+                .count();
+            listings.push(VaultListing {
+                vault_id: vault_path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string(),
+                vault_path,
+                project_path,
+                state,
+                swapped_in,
+                swapped_out: files.len() - swapped_in,
+            });
+        }
+        listings.sort_by(|a, b| (a.state, &a.vault_id).cmp(&(b.state, &b.vault_id)));
+        Ok(listings)
+    }
+
+    /// Get swap status for all vaults in a base directory.
+    ///
+    /// Scans for vault directories (those containing `dot.envrc`) and
+    /// reports any files currently swapped in.
+    ///
+    /// # Arguments
+    /// * `vault_base_dir` - Directory containing vaults
+    ///
+    /// # Returns
+    /// Vec of VaultSwapStatus for vaults with active swaps (empty vec if all clean)
     pub fn status_all_vaults(
         &self,
         vault_base_dir: &Path,
@@ -2111,17 +2187,7 @@ impl SwapService {
             project_path,
         } in self.recorded_vaults(vault_base_dir)
         {
-            // Validate metadata: warn if project path doesn't exist
             let project_path_valid = self.fs.exists(&project_path);
-            if !project_path_valid {
-                output::warning(&format!(
-                    "Vault {} has stale metadata: sourceDir '{}' does not exist.\n  \
-                     Fix: Update state.sourceDir in {}/dot.envrc",
-                    vault_id,
-                    project_path.display(),
-                    vault_path.display()
-                ));
-            }
 
             debug!(
                 "status_all_vaults: checking vault {} -> project {} (valid={})",
@@ -2254,13 +2320,11 @@ impl SwapService {
                     }
                 }
                 None => {
-                    // Project path is invalid/stale - can't swap out without valid project
-                    output::warning(&format!(
-                        "Skipping vault {}: project path is invalid (stale metadata).\n  \
-                         Fix the sourceDir in {}/dot.envrc to swap out.",
-                        status.vault_id,
-                        status.vault_path.display()
-                    ));
+                    // Nothing to restore into. The CLI names every such vault up front.
+                    debug!(
+                        "swap_out_all_vaults: skipping {}, its project path is gone",
+                        status.vault_id
+                    );
                 }
             }
         }

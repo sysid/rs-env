@@ -13,9 +13,9 @@ use tracing_subscriber::EnvFilter;
 use colored::Colorize;
 use rsenv::application::envrc::update_vars_section;
 use rsenv::application::services::{
-    AttachItem, CommitOptions, DecryptOutcome, EnvironmentService, GitignoreDiff, GitignoreService,
-    ProjectCommit, SkipReason, SopsService, SwapService, VaultCommitService, VaultService,
-    WorktreeService,
+    AttachItem, CommitOptions, DecryptOutcome, DecryptReport, EnvironmentService, GitignoreDiff,
+    GitignoreService, ProjectCommit, SkipReason, SopsService, SwapService, VaultCommitService,
+    VaultLinkState, VaultListing, VaultService, WorktreeService,
 };
 use rsenv::application::worktree::{borrowers, Borrower, Checkout};
 use rsenv::cli::args::{
@@ -781,7 +781,7 @@ fn handle_vault_reset(
 ) -> rsenv::cli::CliResult<()> {
     let fs = Arc::new(RealFileSystem);
     let settings_arc = Arc::new(settings.clone());
-    let service = VaultService::new(fs.clone(), settings_arc);
+    let service = Arc::new(VaultService::new(fs.clone(), settings_arc.clone()));
 
     // Get vault info before reset for display
     let vault = service.get(&project_dir).map_err(|e| {
@@ -789,6 +789,23 @@ fn handle_vault_reset(
     })?;
 
     let vault_path = vault.as_ref().map(|v| v.path.clone());
+
+    if vault.is_some() {
+        let swapped_in: Vec<_> = SwapService::new(fs, service.clone(), settings_arc)
+            .status_quiet(&project_dir)
+            .map_err(|e| {
+                rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(e))
+            })?
+            .into_iter()
+            .filter_map(|f| match f.state {
+                rsenv::domain::SwapState::In { hostname } => Some((f.project_path, hostname)),
+                rsenv::domain::SwapState::Out => None,
+            })
+            .collect();
+        if !swapped_in.is_empty() {
+            return Err(rsenv::cli::CliError::ResetWhileSwappedIn(swapped_in));
+        }
+    }
 
     // Confirm before reset
     output::header("This will:");
@@ -817,6 +834,99 @@ fn handle_vault_reset(
         output::info(&"      Delete manually if no longer needed.");
     }
     Ok(())
+}
+
+fn handle_vault_list(
+    vault_base_dir: &std::path::Path,
+    check: bool,
+    settings: &Settings,
+) -> rsenv::cli::CliResult<()> {
+    let fs = Arc::new(RealFileSystem);
+    let settings = Arc::new(settings.clone());
+    let vault_service = Arc::new(VaultService::new(fs.clone(), settings.clone()));
+    let vaults = SwapService::new(fs, vault_service, settings)
+        .list_vaults(vault_base_dir)
+        .map_err(|e| {
+            rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(e))
+        })?;
+
+    if check {
+        if vaults.iter().any(|v| v.state != VaultLinkState::Ok) {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if vaults.is_empty() {
+        output::info(&format!("No vaults in {}", vault_base_dir.display()));
+        return Ok(());
+    }
+
+    let project = |v: &VaultListing| match &v.project_path {
+        Some(p) => p.display().to_string(),
+        None => "-".to_string(),
+    };
+    let id_width = vaults.iter().map(|v| v.vault_id.len()).max().unwrap_or(0);
+    let project_width = vaults.iter().map(|v| project(v).len()).max().unwrap_or(0);
+    for v in &vaults {
+        // Pad before coloring: escape codes would count as width.
+        let state = format!("{:<8}", vault_state_name(v.state));
+        output::info(&format!(
+            "{}  {:<id_width$}  {:<project_width$}  {} in, {} out",
+            if v.state == VaultLinkState::Ok {
+                state.green()
+            } else {
+                state.red()
+            },
+            v.vault_id,
+            project(v),
+            v.swapped_in,
+            v.swapped_out
+        ));
+        let dot_envrc = v.vault_path.join("dot.envrc");
+        match v.state {
+            VaultLinkState::Ok => {}
+            VaultLinkState::Moved => output::detail(&format!(
+                "if it moved, run there: rsenv vault reconnect {}",
+                dot_envrc.display()
+            )),
+            VaultLinkState::Unlinked => output::detail(&format!(
+                "to use this vault, run in the project: rsenv vault reconnect {}",
+                dot_envrc.display()
+            )),
+            VaultLinkState::Unknown => output::detail(
+                &"`vault reset` leaves a vault like this: delete it if obsolete, else restore dot.envrc",
+            ),
+        }
+    }
+
+    let counts: Vec<String> = [
+        VaultLinkState::Ok,
+        VaultLinkState::Moved,
+        VaultLinkState::Unlinked,
+        VaultLinkState::Unknown,
+    ]
+    .into_iter()
+    .map(|state| (state, vaults.iter().filter(|v| v.state == state).count()))
+    .filter(|(_, n)| *n > 0)
+    .map(|(state, n)| format!("{n} {}", vault_state_name(state)))
+    .collect();
+    println!();
+    output::info(&format!(
+        "{} vault{}: {}",
+        vaults.len(),
+        if vaults.len() == 1 { "" } else { "s" },
+        counts.join(", ")
+    ));
+    Ok(())
+}
+
+fn vault_state_name(state: VaultLinkState) -> &'static str {
+    match state {
+        VaultLinkState::Ok => "ok",
+        VaultLinkState::Moved => "moved",
+        VaultLinkState::Unlinked => "unlinked",
+        VaultLinkState::Unknown => "unknown",
+    }
 }
 
 fn handle_vault_reconnect(
@@ -871,21 +981,19 @@ fn handle_guard(
 
             match vault {
                 Some(v) => {
-                    let guarded_dir = v.path.join("guarded");
-                    if !guarded_dir.exists() {
+                    let guarded = service.guarded_paths(&v).map_err(|e| {
+                        rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(
+                            e,
+                        ))
+                    })?;
+                    if guarded.is_empty() {
                         output::info(&"No guarded files");
                         return Ok(());
                     }
 
                     output::header(&format!("Guarded files in {}:", project_dir.display()));
-                    for entry in walkdir::WalkDir::new(&guarded_dir)
-                        .into_iter()
-                        .filter_map(|e| e.ok())
-                        .filter(|e| e.file_type().is_file())
-                    {
-                        if let Ok(rel) = entry.path().strip_prefix(&guarded_dir) {
-                            output::detail(&rel.display());
-                        }
+                    for path in &guarded {
+                        output::detail(&path.display());
                     }
                     Ok(())
                 }
@@ -1502,6 +1610,48 @@ fn print_problems(problems: &[rsenv::application::services::Problem]) {
     }
 }
 
+/// The directories a directory-wide `sops` command works on, each with the service that
+/// has its settings.
+///
+/// One, except with `--global`: a vault's config applies to that vault only. So vaults
+/// with a config of their own are handled one by one, and everything else below
+/// `vault_base_dir` with the global config - not with the config of the vault that the
+/// command happens to run in.
+fn sops_scopes(
+    service: SopsService,
+    dir: Option<std::path::PathBuf>,
+    global: bool,
+    vault_path: Option<&std::path::Path>,
+    vault_base_dir: &std::path::Path,
+) -> rsenv::cli::CliResult<Vec<(std::path::PathBuf, SopsService)>> {
+    let base_dir = resolve_sops_dir(dir, global, vault_path, vault_base_dir)?;
+    if !global {
+        return Ok(vec![(base_dir, service)]);
+    }
+    let load = |vault: Option<&std::path::Path>| {
+        Settings::load(vault).map(Arc::new).map_err(|e| {
+            rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(e))
+        })
+    };
+    let configured: Vec<_> = walkdir::WalkDir::new(&base_dir)
+        .min_depth(1)
+        .max_depth(1)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .map(|e| e.into_path())
+        .filter(|p| rsenv::config::vault_config_path(p).exists())
+        .collect();
+
+    let mut scopes = Vec::new();
+    for vault in &configured {
+        scopes.push((vault.clone(), service.with_settings(load(Some(vault))?)));
+    }
+    let rest = service.with_settings(load(None)?).excluding(configured);
+    scopes.insert(0, (base_dir, rest));
+    Ok(scopes)
+}
+
 fn resolve_sops_dir(
     dir: Option<std::path::PathBuf>,
     global: bool,
@@ -1521,10 +1671,35 @@ fn resolve_sops_dir(
     }
 }
 
-/// `rsenv vault commit` — commit this project's vault data.
-///
-/// Deliberately does NOT swap: it requires the project to be swapped out already, so that
-/// swapping stays an explicit user action (and their direnv reload stays in the loop).
+/// Name the vaults a `--global` command cannot reach, instead of passing over them silently.
+fn warn_unrecorded_vaults(service: &SwapService, vault_base_dir: &std::path::Path) {
+    for vault in service.unrecorded_vaults(vault_base_dir) {
+        output::warning(&format!(
+            "Skipping vault {}: its project is unknown, because dot.envrc is missing or has \
+             no rsenv section.\n  `vault reset` leaves a vault like this: delete it if obsolete, else restore dot.envrc",
+            vault.display()
+        ));
+    }
+}
+
+/// Name every vault that `swap --global` cannot act on: project unknown, or gone from its
+/// recorded path.
+fn warn_unreachable_vaults(service: &SwapService, vault_base_dir: &std::path::Path) {
+    warn_unrecorded_vaults(service, vault_base_dir);
+    for vault in service.recorded_vaults(vault_base_dir) {
+        if !vault.project_path.exists() {
+            output::warning(&format!(
+                "Skipping vault {}: its project {} does not exist.\n  \
+                 If it moved, run there: rsenv vault reconnect {}",
+                vault.vault_id,
+                vault.project_path.display(),
+                vault.vault_path.join("dot.envrc").display()
+            ));
+        }
+    }
+}
+
+/// `rsenv vault <command>`.
 fn handle_vault(
     command: VaultCommands,
     project_dir_opt: Option<std::path::PathBuf>,
@@ -1545,6 +1720,11 @@ fn handle_vault(
             require_main_checkout(&project_dir, |m| rerun_in(m, "vault reset"))?;
             handle_vault_reset(project_dir, settings)
         }
+        VaultCommands::List { check, vault_base } => handle_vault_list(
+            &vault_base.unwrap_or_else(|| settings.vaults_dir()),
+            check,
+            settings,
+        ),
         VaultCommands::Reconnect { envrc_path } => {
             let project_dir = project_dir_opt.unwrap_or_else(|| std::env::current_dir().unwrap());
             require_main_checkout(&project_dir, |m| {
@@ -1555,6 +1735,7 @@ fn handle_vault(
         VaultCommands::Commit {
             auto,
             global,
+            vault_base,
             push,
             no_encrypt,
         } => {
@@ -1567,7 +1748,14 @@ fn handle_vault(
             // No borrower check: commit syncs but never swaps out, so worktree links into
             // swapped-in entries stay valid.
             let fs = Arc::new(RealFileSystem);
-            let settings = Arc::new(settings.clone());
+            // --global: without the config of the vault it runs in, see `commit_global`.
+            let settings = Arc::new(if global {
+                Settings::load(None).map_err(|e| {
+                    rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(e))
+                })?
+            } else {
+                settings.clone()
+            });
             let vault_service = Arc::new(VaultService::new(fs.clone(), settings.clone()));
             let swap_service = Arc::new(SwapService::new(
                 fs.clone(),
@@ -1580,8 +1768,13 @@ fn handle_vault(
                 cmd.clone(),
                 settings.clone(),
             ));
-            let commit_service =
-                VaultCommitService::new(swap_service, vault_service, sops, cmd, settings.clone());
+            let commit_service = VaultCommitService::new(
+                swap_service.clone(),
+                vault_service,
+                sops,
+                cmd,
+                settings.clone(),
+            );
             let opts = CommitOptions {
                 auto,
                 push,
@@ -1589,8 +1782,10 @@ fn handle_vault(
             };
 
             if global {
+                let vault_base_dir = vault_base.unwrap_or_else(|| settings.vaults_dir());
+                warn_unrecorded_vaults(&swap_service, &vault_base_dir);
                 let outcome = commit_service
-                    .commit_global(&settings.vaults_dir(), &opts)
+                    .commit_global(&vault_base_dir, &opts)
                     .map_err(|e| {
                         rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(
                             e,
@@ -1703,8 +1898,9 @@ fn handle_sops(
                 // Directory/vault/global level
                 let plain_dir = dir.is_some();
                 let vault_base_dir = vault_base.unwrap_or_else(|| settings.vaults_dir());
-                let base_dir =
-                    resolve_sops_dir(dir, global, vault_path.as_deref(), &vault_base_dir)?;
+                let scopes =
+                    sops_scopes(service, dir, global, vault_path.as_deref(), &vault_base_dir)?;
+                let base_dir = scopes[0].0.clone();
                 output::header(&format!("Encrypting in: {}", base_dir.display()));
 
                 // A plain directory is its own repo: once the user opted in (rsenv section
@@ -1741,9 +1937,19 @@ fn handle_sops(
                     }
                 }
 
-                let encrypted = service.encrypt_all(Some(&base_dir)).map_err(|e| {
-                    rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(e))
-                })?;
+                // Try every scope before reporting the first error, as within one scope.
+                let results: Vec<_> = scopes
+                    .iter()
+                    .map(|(dir, service)| service.encrypt_all(Some(dir)))
+                    .collect();
+                let mut encrypted = Vec::new();
+                for result in results {
+                    encrypted.extend(result.map_err(|e| {
+                        rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(
+                            e,
+                        ))
+                    })?);
+                }
 
                 if encrypted.is_empty() {
                     output::info(&"No files to encrypt");
@@ -1787,12 +1993,18 @@ fn handle_sops(
             } else {
                 // Directory/vault/global level
                 let vault_base_dir = vault_base.unwrap_or_else(|| settings.vaults_dir());
-                let base_dir =
-                    resolve_sops_dir(dir, global, vault_path.as_deref(), &vault_base_dir)?;
+                let scopes =
+                    sops_scopes(service, dir, global, vault_path.as_deref(), &vault_base_dir)?;
+                let base_dir = scopes[0].0.clone();
                 output::header(&format!("Decrypting in: {}", base_dir.display()));
-                let report = service.decrypt_all(Some(&base_dir), force).map_err(|e| {
-                    rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(e))
-                })?;
+                let mut report = DecryptReport::default();
+                for (dir, service) in &scopes {
+                    report.merge(service.decrypt_all(Some(dir), force).map_err(|e| {
+                        rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(
+                            e,
+                        ))
+                    })?);
+                }
 
                 if report.decrypted.is_empty() && report.kept.is_empty() && report.failed.is_empty()
                 {
@@ -1842,11 +2054,15 @@ fn handle_sops(
             vault_base,
         } => {
             let vault_base_dir = vault_base.unwrap_or_else(|| settings.vaults_dir());
-            let base_dir = resolve_sops_dir(dir, global, vault_path.as_deref(), &vault_base_dir)?;
+            let scopes = sops_scopes(service, dir, global, vault_path.as_deref(), &vault_base_dir)?;
+            let base_dir = scopes[0].0.clone();
             output::header(&format!("Cleaning in: {}", base_dir.display()));
-            let deleted = service.clean(Some(&base_dir)).map_err(|e| {
-                rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(e))
-            })?;
+            let mut deleted = Vec::new();
+            for (dir, service) in &scopes {
+                deleted.extend(service.clean(Some(dir)).map_err(|e| {
+                    rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(e))
+                })?);
+            }
 
             if deleted.is_empty() {
                 output::info(&"No plaintext files to clean");
@@ -1865,10 +2081,14 @@ fn handle_sops(
             check,
         } => {
             let vault_base_dir = vault_base.unwrap_or_else(|| settings.vaults_dir());
-            let base_dir = resolve_sops_dir(dir, global, vault_path.as_deref(), &vault_base_dir)?;
-            let status = service.status(Some(&base_dir)).map_err(|e| {
-                rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(e))
-            })?;
+            let scopes = sops_scopes(service, dir, global, vault_path.as_deref(), &vault_base_dir)?;
+            let base_dir = scopes[0].0.clone();
+            let mut status = rsenv::domain::SopsStatus::default();
+            for (dir, service) in &scopes {
+                status.merge(service.status(Some(dir)).map_err(|e| {
+                    rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(e))
+                })?);
+            }
 
             // --check mode: silent, just return exit code
             if check {
@@ -2521,6 +2741,7 @@ fn handle_swap(
             if global {
                 // Global: swap out all vaults
                 let vault_base_dir = vault_base.unwrap_or_else(|| settings.vaults_dir());
+                warn_unreachable_vaults(&service, &vault_base_dir);
 
                 // Runs unattended, so it warns instead of refusing: a refusal would
                 // silently skip a vault, dangling links revive on the next swap-in.
@@ -2653,6 +2874,7 @@ fn handle_swap(
                     return Ok(());
                 }
 
+                warn_unreachable_vaults(&service, &vault_base_dir);
                 if statuses.is_empty() {
                     output::info(&"No active swaps across all vaults");
                 } else {
@@ -2664,6 +2886,7 @@ fn handle_swap(
                             let display_path = status
                                 .project_path
                                 .as_ref()
+                                .filter(|_| !absolute)
                                 .and_then(|p| file.project_path.strip_prefix(p).ok())
                                 .map(|p| p.to_path_buf())
                                 .unwrap_or_else(|| file.project_path.clone());

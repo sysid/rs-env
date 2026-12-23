@@ -169,7 +169,7 @@ pub enum Commands {
     /// Scope of encrypt/decrypt/clean/status:
     ///   (default)   the project's vault
     ///   --dir DIR   any directory, e.g. a secrets repo outside the base dir
-    ///   --global    every vault under <base_dir>/vaults
+    ///   --global    every vault under <base_dir>/vaults, each with its own vault config
     #[command(verbatim_doc_comment)]
     Sops {
         #[command(subcommand)]
@@ -400,7 +400,7 @@ pub enum GuardCommands {
         absolute: bool,
     },
 
-    /// List the files in <vault>/guarded/ (vault-side names)
+    /// List the guarded files by project path, encrypted or not
     List,
 
     /// Move a guarded file back into the project, replacing its symlink
@@ -479,6 +479,10 @@ pub enum SwapCommands {
     },
 
     /// Show which swap entries are swapped in, and on which host
+    ///
+    /// With --global, also warns about vaults whose project no longer exists or is
+    /// unknown (no dot.envrc with an rsenv section); --global commands skip those.
+    #[command(verbatim_doc_comment)]
     Status {
         /// Show absolute paths (relative paths are default)
         #[arg(long)]
@@ -600,8 +604,8 @@ pub enum VaultCommands {
     /// Undo `vault init`: put guarded files and .envrc back into the project
     ///
     /// Asks first. Restores every guarded file, replaces the .envrc symlink by a plain
-    /// .envrc without the rsenv section. The vault directory itself is kept. Swap
-    /// entries are not touched: run `rsenv swap out` before.
+    /// .envrc without the rsenv section. The vault directory itself is kept. Refused
+    /// while anything is swapped in: run `rsenv swap out` before.
     #[command(verbatim_doc_comment)]
     Reset {
         /// Project directory (default: -C DIR, else the current directory)
@@ -618,6 +622,25 @@ pub enum VaultCommands {
         /// The vault's dot.envrc, e.g. ~/.rsenv/vaults/myproj-1a2b3c4d/dot.envrc
         #[arg(value_hint = ValueHint::FilePath)]
         envrc_path: PathBuf,
+    },
+
+    /// List every vault with its project and swap counts; find moved or deleted projects
+    ///
+    /// Works from any directory and changes nothing. States:
+    ///   ok         the project exists and its .envrc leads to the vault
+    ///   moved      nothing exists at the recorded project path (moved or deleted)
+    ///   unlinked   the project exists, but its .envrc does not lead to the vault
+    ///   unknown    no project is recorded: no dot.envrc with an rsenv section
+    /// Problems are listed last, each with its fix. "in" counts swapped-in entries on any
+    /// host, "out" swapped-out files.
+    #[command(verbatim_doc_comment)]
+    List {
+        /// Print nothing; exit 0 if every vault is ok, else 1
+        #[arg(long)]
+        check: bool,
+        /// Directory of vaults to list (default: <base_dir>/vaults)
+        #[arg(long, value_name = "DIR")]
+        vault_base: Option<PathBuf>,
     },
 
     /// Commit this project's vault data to the vault repo
@@ -638,6 +661,9 @@ pub enum VaultCommands {
         /// Commit every vault, not just this project's (requires -a)
         #[arg(short, long, requires = "auto")]
         global: bool,
+        /// Directory of vaults to use with --global (default: <base_dir>/vaults)
+        #[arg(long, requires = "global", value_name = "DIR")]
+        vault_base: Option<PathBuf>,
         /// Push the vault repo after committing
         #[arg(long)]
         push: bool,
