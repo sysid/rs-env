@@ -376,3 +376,101 @@ fn given_vault_base_when_commit_global_then_that_directory_is_used() {
     let stderr = text(&output.stderr);
     assert!(stderr.contains(lost.to_str().unwrap()), "{stderr}");
 }
+
+// ============================================================
+// swap --global: warnings and paths
+// ============================================================
+
+#[test]
+fn given_moved_project_when_swap_global_then_warned_once_with_the_fix() {
+    for args in [
+        &["swap", "status", "--global"][..],
+        &["swap", "out", "--global"][..],
+    ] {
+        // Arrange - moved away while swapped in, the case that needs attention most
+        let home = home();
+        let (project, vault) = project(&home, "before");
+        fs::write(project.join("app.yml"), "variant\n").unwrap();
+        rsenv_ok(&home, &project, &["swap", "init", "app.yml"]);
+        rsenv_ok(&home, &project, &["swap", "in", "app.yml"]);
+        fs::rename(&project, home.root.join("after")).unwrap();
+
+        // Act
+        let output = rsenv(&home, &home.root, args);
+
+        // Assert
+        let stderr = text(&output.stderr);
+        assert_eq!(stderr.matches("Warning").count(), 1, "{args:?}: {stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "rsenv vault reconnect {}",
+                vault.join("dot.envrc").display()
+            )),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn given_moved_project_when_swap_status_global_silent_then_prints_nothing() {
+    // Arrange
+    let home = home();
+    let (project, _) = project(&home, "before");
+    fs::rename(&project, home.root.join("after")).unwrap();
+
+    // Act
+    let output = rsenv_ok(
+        &home,
+        &home.root,
+        &["swap", "status", "--global", "--silent"],
+    );
+
+    // Assert
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
+fn given_absolute_when_swap_status_global_then_full_project_path_is_shown() {
+    // Arrange
+    let home = home();
+    let (project, _) = project(&home, "proj");
+    fs::write(project.join("app.yml"), "variant\n").unwrap();
+    rsenv_ok(&home, &project, &["swap", "init", "app.yml"]);
+    rsenv_ok(&home, &project, &["swap", "in", "app.yml"]);
+
+    // Act
+    let output = rsenv_ok(
+        &home,
+        &home.root,
+        &["swap", "status", "--global", "--absolute"],
+    );
+
+    // Assert
+    let stdout = text(&output.stdout);
+    let path = project.join("app.yml");
+    assert!(stdout.contains(path.to_str().unwrap()), "{stdout}");
+}
+
+// ============================================================
+// guard list
+// ============================================================
+
+/// One line per guarded file, under the name `guard restore` and `guard delete` take.
+#[test]
+fn given_encrypted_guarded_dotfile_when_guard_list_then_project_path_listed_once() {
+    // Arrange
+    let home = home();
+    let (project, vault) = project(&home, "proj");
+    fs::write(project.join(".secretrc"), "token\n").unwrap();
+    rsenv_ok(&home, &project, &["guard", "add", ".secretrc"]);
+    fs::write(vault.join("guarded/dot.secretrc.deadbeef.enc"), "cipher").unwrap();
+
+    // Act
+    let output = rsenv_ok(&home, &project, &["guard", "list"]);
+
+    // Assert
+    let stdout = text(&output.stdout);
+    let files: Vec<_> = stdout.lines().skip(1).map(str::trim).collect();
+    assert_eq!(files, [".secretrc"], "{stdout}");
+}

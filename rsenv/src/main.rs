@@ -888,21 +888,19 @@ fn handle_guard(
 
             match vault {
                 Some(v) => {
-                    let guarded_dir = v.path.join("guarded");
-                    if !guarded_dir.exists() {
+                    let guarded = service.guarded_paths(&v).map_err(|e| {
+                        rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(
+                            e,
+                        ))
+                    })?;
+                    if guarded.is_empty() {
                         output::info(&"No guarded files");
                         return Ok(());
                     }
 
                     output::header(&format!("Guarded files in {}:", project_dir.display()));
-                    for entry in walkdir::WalkDir::new(&guarded_dir)
-                        .into_iter()
-                        .filter_map(|e| e.ok())
-                        .filter(|e| e.file_type().is_file())
-                    {
-                        if let Ok(rel) = entry.path().strip_prefix(&guarded_dir) {
-                            output::detail(&rel.display());
-                        }
+                    for path in &guarded {
+                        output::detail(&path.display());
                     }
                     Ok(())
                 }
@@ -1588,6 +1586,23 @@ fn warn_unrecorded_vaults(service: &SwapService, vault_base_dir: &std::path::Pat
              no rsenv section.\n  `vault reset` leaves a vault like this: delete it if obsolete, else restore dot.envrc",
             vault.display()
         ));
+    }
+}
+
+/// Name every vault that `swap --global` cannot act on: project unknown, or gone from its
+/// recorded path.
+fn warn_unreachable_vaults(service: &SwapService, vault_base_dir: &std::path::Path) {
+    warn_unrecorded_vaults(service, vault_base_dir);
+    for vault in service.recorded_vaults(vault_base_dir) {
+        if !vault.project_path.exists() {
+            output::warning(&format!(
+                "Skipping vault {}: its project {} does not exist.\n  \
+                 If it moved, run there: rsenv vault reconnect {}",
+                vault.vault_id,
+                vault.project_path.display(),
+                vault.vault_path.join("dot.envrc").display()
+            ));
+        }
     }
 }
 
@@ -2628,7 +2643,7 @@ fn handle_swap(
             if global {
                 // Global: swap out all vaults
                 let vault_base_dir = vault_base.unwrap_or_else(|| settings.vaults_dir());
-                warn_unrecorded_vaults(&service, &vault_base_dir);
+                warn_unreachable_vaults(&service, &vault_base_dir);
 
                 // Runs unattended, so it warns instead of refusing: a refusal would
                 // silently skip a vault, dangling links revive on the next swap-in.
@@ -2761,7 +2776,7 @@ fn handle_swap(
                     return Ok(());
                 }
 
-                warn_unrecorded_vaults(&service, &vault_base_dir);
+                warn_unreachable_vaults(&service, &vault_base_dir);
                 if statuses.is_empty() {
                     output::info(&"No active swaps across all vaults");
                 } else {
@@ -2773,6 +2788,7 @@ fn handle_swap(
                             let display_path = status
                                 .project_path
                                 .as_ref()
+                                .filter(|_| !absolute)
                                 .and_then(|p| file.project_path.strip_prefix(p).ok())
                                 .map(|p| p.to_path_buf())
                                 .unwrap_or_else(|| file.project_path.clone());

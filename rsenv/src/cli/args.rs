@@ -400,7 +400,7 @@ pub enum GuardCommands {
         absolute: bool,
     },
 
-    /// List the files in <vault>/guarded/ (vault-side names)
+    /// List the guarded files by project path, encrypted or not
     List,
 
     /// Move a guarded file back into the project, replacing its symlink

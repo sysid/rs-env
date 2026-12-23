@@ -2159,17 +2159,7 @@ impl SwapService {
             project_path,
         } in self.recorded_vaults(vault_base_dir)
         {
-            // Validate metadata: warn if project path doesn't exist
             let project_path_valid = self.fs.exists(&project_path);
-            if !project_path_valid {
-                output::warning(&format!(
-                    "Vault {} has stale metadata: sourceDir '{}' does not exist.\n  \
-                     Fix: Update state.sourceDir in {}/dot.envrc",
-                    vault_id,
-                    project_path.display(),
-                    vault_path.display()
-                ));
-            }
 
             debug!(
                 "status_all_vaults: checking vault {} -> project {} (valid={})",
@@ -2302,13 +2292,11 @@ impl SwapService {
                     }
                 }
                 None => {
-                    // Project path is invalid/stale - can't swap out without valid project
-                    output::warning(&format!(
-                        "Skipping vault {}: project path is invalid (stale metadata).\n  \
-                         Fix the sourceDir in {}/dot.envrc to swap out.",
-                        status.vault_id,
-                        status.vault_path.display()
-                    ));
+                    // Nothing to restore into. The CLI names every such vault up front.
+                    debug!(
+                        "swap_out_all_vaults: skipping {}, its project path is gone",
+                        status.vault_id
+                    );
                 }
             }
         }
