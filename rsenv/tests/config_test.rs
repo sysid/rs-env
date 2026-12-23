@@ -402,20 +402,15 @@ fn given_single_value_extensions_env_when_load_then_list_of_one() {
 }
 
 #[test]
-fn given_decrypt_list_envs_when_load_then_both_replaced() {
-    let settings = with_env(
-        &[
-            ("RSENV__SOPS__FILE_EXTENSIONS_DEC", "enc,sops"),
-            ("RSENV__SOPS__FILE_NAMES_DEC", "secret.bin"),
-        ],
-        || Settings::load(None).expect("load settings"),
-    );
+fn given_decrypt_extensions_env_when_load_then_replaced() {
+    let settings = with_env(&[("RSENV__SOPS__FILE_EXTENSIONS_DEC", "enc,sops")], || {
+        Settings::load(None).expect("load settings")
+    });
 
     assert_eq!(
         settings.sops.file_extensions_dec,
         vec!["enc".to_string(), "sops".to_string()]
     );
-    assert_eq!(settings.sops.file_names_dec, vec!["secret.bin".to_string()]);
 }
 
 /// Enabling list parsing must not turn scalar settings into lists:

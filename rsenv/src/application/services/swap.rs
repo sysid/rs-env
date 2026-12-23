@@ -2021,50 +2021,6 @@ impl SwapService {
         Ok((vault.path, specs))
     }
 
-    /// Swap out all projects under a base directory.
-    ///
-    /// Finds all projects with vaults and swaps out all active swaps.
-    ///
-    /// # Arguments
-    /// * `base_dir` - Directory to search for projects
-    ///
-    /// # Returns
-    /// Vec of project directories that were processed
-    pub fn swap_out_all(&self, base_dir: &Path) -> ApplicationResult<Vec<PathBuf>> {
-        debug!("swap_out_all: base_dir={}", base_dir.display());
-        let mut processed = Vec::new();
-
-        // Walk directory looking for .envrc symlinks (indicating vault)
-        for entry in WalkDir::new(base_dir)
-            .into_iter()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_name() == ".envrc" && self.fs.is_symlink(e.path()))
-        {
-            if let Some(project_dir) = entry.path().parent() {
-                // Get status and swap out any active swaps
-                let status = self.status(project_dir)?;
-                let swapped_in: Vec<_> = status
-                    .iter()
-                    .filter(|s| matches!(s.state, SwapState::In { .. }))
-                    .map(|s| s.project_path.clone())
-                    .collect();
-
-                if !swapped_in.is_empty() {
-                    debug!(
-                        "swap_out_all: processing {} with {} swapped files",
-                        project_dir.display(),
-                        swapped_in.len()
-                    );
-                    self.swap_out(project_dir, &swapped_in)?;
-                    processed.push(project_dir.to_path_buf());
-                }
-            }
-        }
-
-        debug!("swap_out_all: processed {} projects", processed.len());
-        Ok(processed)
-    }
-
     /// Every vault directly under `vault_base_dir` with readable rsenv metadata, and the
     /// project directory it records (`sourceDir`, not checked for existence).
     pub fn recorded_vaults(&self, vault_base_dir: &Path) -> Vec<RecordedVault> {
