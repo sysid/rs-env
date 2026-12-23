@@ -29,6 +29,7 @@ Rust CLI that unifies hierarchical env-var management, file guarding (symlink-to
 - `<base_dir>/.gitignore` holds the global SOPS patterns; `<vault>/.gitignore` holds ONLY the vault `.rsenv.toml`'s own items (no defaults, no global copies), and git stacks the two. Vault `!x` MUST become a git un-ignore `!*.x`: omitting it would not lift the parent rule. Keep tier 2 a pure function of the vault file, so a global config change never fans out to every vault.
 - Local config is read ONLY from a discovered vault, never from the cwd: `sops --dir X` must not change behaviour depending on where it runs.
 - Both tiers are built from config FILES only (`Settings::load_global_only` plus the vault file), never from `RSENV__*` env overrides: an env override changes what is encrypted, not what is ignored.
+- `--global` runs apply each vault's OWN config (`sops_scopes` in `main.rs`, `VaultCommitService::for_vault`), and the global config to the rest. NEVER pass them the settings of the vault they start in: the pre-commit hook would miss secrets that only a vault config names.
 - A plain `--dir` repo (outside `<base_dir>`) has no parent `.gitignore`, so it gets ALL global patterns. `sops encrypt --dir` syncs it first only if an rsenv-managed section already exists (opt-in); never create or touch a foreign `.gitignore` otherwise.
 
 ## Gotchas
