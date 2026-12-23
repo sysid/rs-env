@@ -624,7 +624,10 @@ fn handle_config(
             Ok(())
         }
         ConfigCommands::Path => {
-            output::info(&format!("Global config: {:?}", global_config_path()));
+            match global_config_path() {
+                Some(path) => output::info(&format!("Global config: {}", path.display())),
+                None => output::info(&"Global config: (no home directory found)"),
+            }
 
             let current_dir = project_dir.unwrap_or_else(|| std::env::current_dir().unwrap());
             let fs = Arc::new(RealFileSystem);

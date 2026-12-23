@@ -99,3 +99,33 @@ fn given_plain_dir_when_local_config_init_then_fails_and_writes_nothing() {
         "a .rsenv.toml outside a vault would never be read"
     );
 }
+
+#[test]
+fn given_home_when_config_path_then_prints_plain_global_config_path() {
+    // Arrange: HOME (macOS) and XDG_CONFIG_HOME (Linux) decide the platform's config dir
+    let temp = TempDir::new().unwrap();
+    let home = temp.path();
+
+    // Act
+    let output = Command::new(env!("CARGO_BIN_EXE_rsenv"))
+        .arg("-C")
+        .arg(home)
+        .args(["config", "path"])
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .output()
+        .expect("run rsenv");
+
+    // Assert: the path can be copied into a shell as it is, no `Some("...")` around it
+    assert!(output.status.success(), "{output:?}");
+    let stdout = stdout(&output);
+    let path = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("Global config: "))
+        .expect("a 'Global config:' line");
+    assert!(
+        Path::new(path).starts_with(home) && path.ends_with("/rsenv.toml"),
+        "expected a plain path below {}, got: {path}",
+        home.display()
+    );
+}
