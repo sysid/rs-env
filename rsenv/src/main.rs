@@ -781,7 +781,7 @@ fn handle_vault_reset(
 ) -> rsenv::cli::CliResult<()> {
     let fs = Arc::new(RealFileSystem);
     let settings_arc = Arc::new(settings.clone());
-    let service = VaultService::new(fs.clone(), settings_arc);
+    let service = Arc::new(VaultService::new(fs.clone(), settings_arc.clone()));
 
     // Get vault info before reset for display
     let vault = service.get(&project_dir).map_err(|e| {
@@ -789,6 +789,23 @@ fn handle_vault_reset(
     })?;
 
     let vault_path = vault.as_ref().map(|v| v.path.clone());
+
+    if vault.is_some() {
+        let swapped_in: Vec<_> = SwapService::new(fs, service.clone(), settings_arc)
+            .status_quiet(&project_dir)
+            .map_err(|e| {
+                rsenv::cli::CliError::Infra(rsenv::infrastructure::InfraError::Application(e))
+            })?
+            .into_iter()
+            .filter_map(|f| match f.state {
+                rsenv::domain::SwapState::In { hostname } => Some((f.project_path, hostname)),
+                rsenv::domain::SwapState::Out => None,
+            })
+            .collect();
+        if !swapped_in.is_empty() {
+            return Err(rsenv::cli::CliError::ResetWhileSwappedIn(swapped_in));
+        }
+    }
 
     // Confirm before reset
     output::header("This will:");

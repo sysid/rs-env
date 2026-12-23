@@ -38,6 +38,15 @@ pub enum CliError {
     #[error("{}", describe_borrowers(.0))]
     Borrowed(Vec<Borrower>),
 
+    /// `vault reset` with swapped-in entries: it cuts the link between project and vault,
+    /// after which `swap out` could no longer restore the originals.
+    #[error(
+        "these entries are still swapped in; a reset would strand their originals in the vault:\n  {}\n  \
+         Run `rsenv swap out` first, on the host that swapped them in.",
+        .0.iter().map(|(path, host)| format!("{} ({host})", path.display())).collect::<Vec<_>>().join("\n  ")
+    )]
+    ResetWhileSwappedIn(Vec<(std::path::PathBuf, String)>),
+
     /// A `--global` run went on past failing vaults; these are all of them.
     #[error(
         "{} vault(s) failed and were left as they were:\n{}",
@@ -55,7 +64,9 @@ impl CliError {
     pub fn exit_code(&self) -> i32 {
         match self {
             CliError::InvalidArgs(_) | CliError::Usage(_) => crate::exitcode::USAGE,
-            CliError::LinkedWorktree { .. } | CliError::Borrowed(_) => crate::exitcode::NOPERM,
+            CliError::LinkedWorktree { .. }
+            | CliError::Borrowed(_)
+            | CliError::ResetWhileSwappedIn(_) => crate::exitcode::NOPERM,
             CliError::VaultsFailed(_) => crate::exitcode::SOFTWARE,
             CliError::Infra(e) => match e {
                 InfraError::Io { .. } => crate::exitcode::IOERR,

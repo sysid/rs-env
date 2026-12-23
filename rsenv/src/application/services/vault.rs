@@ -935,9 +935,9 @@ export RSENV_VAULT={vault_var}
                 .collect();
 
             for vault_path in guarded_files {
-                // Compute project path: strip guarded/ prefix and add project_dir
+                // Compute project path: strip guarded/ prefix, undo dot-names, add project_dir
                 if let Ok(relative) = vault_path.strip_prefix(&guarded_dir) {
-                    let project_path = project_dir.join(relative);
+                    let project_path = project_dir.join(restore_path(relative));
 
                     // Only unguard if the project path is a symlink pointing to vault
                     if self.fs.is_symlink(&project_path) {

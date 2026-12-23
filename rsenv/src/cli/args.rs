@@ -604,8 +604,8 @@ pub enum VaultCommands {
     /// Undo `vault init`: put guarded files and .envrc back into the project
     ///
     /// Asks first. Restores every guarded file, replaces the .envrc symlink by a plain
-    /// .envrc without the rsenv section. The vault directory itself is kept. Swap
-    /// entries are not touched: run `rsenv swap out` before.
+    /// .envrc without the rsenv section. The vault directory itself is kept. Refused
+    /// while anything is swapped in: run `rsenv swap out` before.
     #[command(verbatim_doc_comment)]
     Reset {
         /// Project directory (default: -C DIR, else the current directory)
