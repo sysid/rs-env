@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# macOS runners are scarce: a new push replaces the outdated run of the same branch or PR.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     # Same entry point as locally: make test (single-threaded, --locked). The release-target
