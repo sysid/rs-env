@@ -138,102 +138,112 @@ uninstall:  ## Remove installed binary
 # Release                                                                      #
 ################################################################################
 
-.PHONY: check-github-token
-check-github-token:
-	@test -n "$$GITHUB_TOKEN" || { echo "Error: GITHUB_TOKEN not set"; exit 1; }
-	@echo "GITHUB_TOKEN is set"
-
 # Versions are X.Y.Z or X.Y.Z-rc.N. One rule decides "RC or final": VERSION contains "-".
 # An RC's GitHub release is a pre-release; homebrew.yml skips pre-releases, so the tap stays on
-# the last final. The RC path is opt-in: without it a release is one bump-* call, as before.
+# the last final. The RC path is opt-in. Each target below opens a release PR; make release
+# publishes it after the merge.
 #
-#   make bump-patch|minor|major   7.1.1      -> 7.1.2        latest
-#   make rc-patch|minor|major     7.1.1      -> 7.1.2-rc.1   pre-release
-#   make bump-rc                  7.1.2-rc.1 -> 7.1.2-rc.2   pre-release
-#   make release                  7.1.2-rc.2 -> 7.1.2        latest
+#   make bump-patch|minor|major   7.1.1      -> 7.1.2
+#   make rc-patch|minor|major     7.1.1      -> 7.1.2-rc.1
+#   make bump-rc                  7.1.2-rc.1 -> 7.1.2-rc.2
+#   make bump-final               7.1.2-rc.2 -> 7.1.2
 #
-# Tests: scripts/test/release.bats (make test-release).
+# Same process as in bkmr. Tests: scripts/test/release.bats (make test-release).
 IS_RC = $(findstring -,$(VERSION))
 
-# Guards run before bump-my-version, so a refusal changes nothing. $(1): hint on stderr.
-define require_final
-	@test -z "$(IS_RC)" || { echo "Error: $(VERSION) is a release candidate: $(1)" >&2; exit 1; }
-endef
+# gh and cargo read their tokens from the keychain. An exported token would take precedence (gh)
+# and is readable by every process started from that shell, so it is not passed on.
+unexport GITHUB_TOKEN GH_TOKEN CARGO_REGISTRY_TOKEN
 
-define require_rc
-	@test -n "$(IS_RC)" || { echo "Error: $(VERSION) is final: $(1)" >&2; exit 1; }
-endef
+# The version each target moves to. "=": evaluated after update-main has pulled VERSION.
+bump-major bump-minor bump-patch: NEW = $(shell bump-my-version show --increment $(@:bump-%=%) new_version)
+rc-major rc-minor rc-patch:       NEW = $(shell bump-my-version show --increment $(@:rc-%=%) new_version)-rc.1
+bump-rc:                          NEW = $(shell bump-my-version show --increment rc new_version)
+bump-final:                       NEW = $(firstword $(subst -, ,$(VERSION)))
 
-# One bump commit and tag, push, GitHub release. $(1): bump-my-version arguments.
-define bump_and_release
-	bump-my-version bump --commit --tag $(1)
-	git push && git push --tags
-	@$(MAKE) create-release
-endef
+.PHONY: bump-major bump-minor bump-patch rc-major rc-minor rc-patch bump-rc bump-final
+bump-major:  ## open a release PR for X+1.0.0
+bump-minor:  ## open a release PR for X.Y+1.0
+bump-patch:  ## open a release PR for X.Y.Z+1
+rc-major:  ## open a release PR for candidate X+1.0.0-rc.1
+rc-minor:  ## open a release PR for candidate X.Y+1.0-rc.1
+rc-patch:  ## open a release PR for candidate X.Y.Z+1-rc.1
+bump-rc:  ## open a release PR for the next candidate X.Y.Z-rc.N+1
+bump-final:  ## open a release PR that turns candidate X.Y.Z-rc.N into X.Y.Z
 
-NOT_ON_RC = use 'make bump-rc' or 'make release'
+bump-major bump-minor bump-patch rc-major rc-minor rc-patch: update-main require-final
+bump-rc bump-final: update-main require-rc
+bump-rc: final_hint = start a release candidate with 'make rc-patch|rc-minor|rc-major'.
+bump-final: final_hint = no candidate to finish; use 'make bump-patch|bump-minor|bump-major'.
 
-# Next final version for increment $(1), plus -rc.1.
-rc_version = $$(bump-my-version show --increment $(1) new_version)-rc.1
+# Never push a tag here: the version is not merged yet. make release tags it after the merge.
+# The PR description is the release notes GitHub would generate now, to show what is about to ship.
+# The bump commit itself has no body, and the diff shows only the version.
+bump-major bump-minor bump-patch rc-major rc-minor rc-patch bump-rc bump-final:
+	git switch -c "release/v$(NEW)"
+	bump-my-version bump --commit --no-tag --new-version "$(NEW)"
+	git push -u origin HEAD
+	notes="$$(gh api "repos/{owner}/{repo}/releases/generate-notes" \
+		-f tag_name="v$(NEW)" -f target_commitish=main --jq .body)" && \
+	gh pr create --base main --fill --body "$$notes"
 
-.PHONY: bump-major
-bump-major: check-github-token  ## Bump major version (7.1.1 -> 8.0.0), tag, push, release as latest
-	$(call require_final,$(NOT_ON_RC))
-	$(call bump_and_release,major)
+.PHONY: update-main
+update-main:
+	@git diff --quiet HEAD || { echo "commit or stash your changes first" >&2; exit 1; }
+	git switch main
+	git pull --ff-only
 
-.PHONY: bump-minor
-bump-minor: check-github-token  ## Bump minor version (7.1.1 -> 7.2.0), tag, push, release as latest
-	$(call require_final,$(NOT_ON_RC))
-	$(call bump_and_release,minor)
-
-.PHONY: bump-patch
-bump-patch: check-github-token  ## Bump patch version (7.1.1 -> 7.1.2), tag, push, release as latest
-	$(call require_final,$(NOT_ON_RC))
-	$(call bump_and_release,patch)
-
-.PHONY: rc-major
-rc-major: check-github-token  ## Start a major RC (7.1.1 -> 8.0.0-rc.1), pre-release
-	$(call require_final,$(NOT_ON_RC))
-	$(call bump_and_release,--new-version $(call rc_version,major))
-
-.PHONY: rc-minor
-rc-minor: check-github-token  ## Start a minor RC (7.1.1 -> 7.2.0-rc.1), pre-release
-	$(call require_final,$(NOT_ON_RC))
-	$(call bump_and_release,--new-version $(call rc_version,minor))
-
-.PHONY: rc-patch
-rc-patch: check-github-token  ## Start a patch RC (7.1.1 -> 7.1.2-rc.1), pre-release
-	$(call require_final,$(NOT_ON_RC))
-	$(call bump_and_release,--new-version $(call rc_version,patch))
-
-.PHONY: bump-rc
-bump-rc: check-github-token  ## Next RC (7.1.2-rc.1 -> 7.1.2-rc.2), pre-release
-	$(call require_rc,use 'make rc-patch|minor|major' to start a release candidate)
-	$(call bump_and_release,rc)
-
+# Tag the merge commit of the release PR, not HEAD: another PR may have been merged after the
+# bump, and its changes belong in the next release.
+# Tag only after a green Test run: the GitHub release moves the Homebrew tap, and users who have
+# upgraded by then cannot be called back.
+# SKIP_CHECK=1 is for a red or waiting run that says nothing about the code, e.g. GitHub had no
+# macOS runner. The merged PR stays mandatory.
 .PHONY: release
-release: check-github-token  ## Release the RC as final (7.1.2-rc.2 -> 7.1.2), latest
-	$(call require_rc,use 'make bump-patch|minor|major' for a release without RC)
-	$(call bump_and_release,--new-version $(firstword $(subst -, ,$(VERSION))))
+release: update-main  ## after the merge: tag the PR's merge commit (SKIP_CHECK=1: even if Test is not green)
+	@v="v$(VERSION)"; \
+	sha="$$(gh pr view "release/$$v" --json mergeCommit --jq '.mergeCommit.oid // empty')"; \
+	test -n "$$sha" || { echo "release/$$v is not merged" >&2; exit 1; }; \
+	run="$$(gh run list --workflow test.yml --commit "$$sha" --event push --limit 1 \
+		--json conclusion,url \
+		--jq '.[] | (if .conclusion == "" then "pending" else .conclusion end) + " " + .url')"; \
+	if test "$${run%% *}" != success; then \
+		echo "Test on $$sha is not green: $${run:-no run found}" >&2; \
+		test "$(SKIP_CHECK)" = 1 || { \
+			echo "no macOS runner? re-run it, or: make release SKIP_CHECK=1" >&2; exit 1; }; \
+		echo "SKIP_CHECK=1: releasing $$v anyway" >&2; \
+	fi; \
+	gh release create "$$v" --target "$$sha" --generate-notes $(if $(IS_RC),--prerelease,--latest)
 
-.PHONY: create-release
-create-release: check-github-token  ## Create GitHub release: pre-release for an RC, else latest
-	@command -v gh >/dev/null || { echo "gh CLI not installed"; exit 1; }
-	@gh release create "v$(VERSION)" --generate-notes $(if $(IS_RC),--prerelease,--latest)
+# Guards, as prerequisites so they stop make before anything changes. A bump-* on an RC would
+# silently abandon it (7.2.0-rc.1 -> 7.2.1); bump-rc on a final version would make 7.1.1-rc.1.
+# rc_hint and final_hint say what to do instead. upload, bump-rc and bump-final set their own as
+# target-specific variables, which the guard inherits as their prerequisite.
+rc_hint = use 'make bump-rc' for the next candidate or 'make bump-final' to finish it.
+
+.PHONY: require-final
+require-final:
+	@if [ -n "$(IS_RC)" ]; then \
+		echo "VERSION $(VERSION) is a release candidate: $(rc_hint)" >&2; \
+		exit 1; \
+	fi
+
+.PHONY: require-rc
+require-rc:
+	@if [ -z "$(IS_RC)" ]; then \
+		echo "VERSION $(VERSION) is final: $(final_hint)" >&2; \
+		exit 1; \
+	fi
 
 .PHONY: upload
-upload:  ## Publish to crates.io (final versions only)
-	$(call require_final,RCs are not published to crates.io)
-	@test -n "$$CARGO_REGISTRY_TOKEN" || { echo "Error: CARGO_REGISTRY_TOKEN not set"; exit 1; }
-	cd $(pkg_src) && cargo publish
-
-.PHONY: fix-version
-fix-version: check-github-token  ## fix-version of Cargo.toml, re-connect with HEAD
-	git add rsenv/Cargo.lock
-	git commit --amend --no-edit
-	git tag -f "v$(VERSION)"
-	git push --force-with-lease
-	git push --tags --force
+# A crates.io version is permanent (yank only), so release candidates stay off it, and only the
+# tagged commit is published: main may be ahead of it.
+upload: rc_hint = release candidates are not published to crates.io; upload the final version after 'make bump-final'.
+upload: require-final  ## Publish to crates.io
+	git fetch --tags origin
+	@test "$$(git rev-parse HEAD)" = "$$(git rev-parse "v$(VERSION)^{commit}")" || { \
+		echo "HEAD is not v$(VERSION): git switch --detach v$(VERSION)" >&2; exit 1; }
+	cd $(pkg_src) && cargo publish --locked
 
 ################################################################################
 # Clean                                                                        #

@@ -15,7 +15,7 @@ jobs:
     name: Bump Homebrew formula
     runs-on: ubuntu-latest
     # The tap gets final releases only. The pre-release flag is the single source: `make
-    # create-release` sets it for an RC (VERSION contains "-"), so no tag-name check here.
+    # release` sets it for an RC (VERSION contains "-"), so no tag-name check here.
     if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
     steps:
       - name: Determine version
